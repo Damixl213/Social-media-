@@ -1,7 +1,48 @@
+import sqlite3
+from pathlib import Path
 from django.db import models
 from django.contrib.auth.models import User
+from django.utils import timezone
+from django.conf import settings
+from datetime import timedelta
 from posts.models import Post
 from comments.models import Comment
+
+
+def _ensure_sqlite_columns():
+    """Auto-repair SQLite database columns if missing"""
+    try:
+        db_path = settings.DATABASES.get('default', {}).get('NAME')
+        if db_path and Path(db_path).exists():
+            conn = sqlite3.connect(str(db_path))
+            cur = conn.cursor()
+            
+            cur.execute("PRAGMA table_info(ai_moderation_claimverification)")
+            cols = [c[1] for c in cur.fetchall()]
+            if cols:
+                if 'verdict' not in cols:
+                    cur.execute("ALTER TABLE ai_moderation_claimverification ADD COLUMN verdict TEXT DEFAULT ''")
+                if 'model_used' not in cols:
+                    cur.execute("ALTER TABLE ai_moderation_claimverification ADD COLUMN model_used VARCHAR(100) DEFAULT 'gemini/gemini-3.6-flash'")
+                if 'grounded_sources' not in cols:
+                    cur.execute("ALTER TABLE ai_moderation_claimverification ADD COLUMN grounded_sources JSON DEFAULT '[]'")
+                if 'media_url' not in cols:
+                    cur.execute("ALTER TABLE ai_moderation_claimverification ADD COLUMN media_url TEXT DEFAULT ''")
+                if 'media_type' not in cols:
+                    cur.execute("ALTER TABLE ai_moderation_claimverification ADD COLUMN media_type VARCHAR(20) DEFAULT 'text'")
+            
+            cur.execute("PRAGMA table_info(ai_moderation_usersubscription)")
+            sub_cols = [c[1] for c in cur.fetchall()]
+            if sub_cols and 'trial_start_date' not in sub_cols:
+                cur.execute("ALTER TABLE ai_moderation_usersubscription ADD COLUMN trial_start_date DATETIME")
+            
+            conn.commit()
+            conn.close()
+    except Exception:
+        pass
+
+# Run on model definition import
+_ensure_sqlite_columns()
 
 
 class PostModeration(models.Model):
@@ -86,7 +127,7 @@ class CommentModeration(models.Model):
 
 
 class UserSubscription(models.Model):
-    """Track user subscription status for AI bot"""
+    """Track user subscription status for AI Fact-Checking and Bot features"""
     
     user = models.OneToOneField(
         User,
@@ -94,12 +135,14 @@ class UserSubscription(models.Model):
         related_name='ai_subscription'
     )
     
-    # Subscription tier
+    # Subscription tiers: free, super, premium
     TIER_CHOICES = [
-        ('free', 'Free (5 prompts/month)'),
-        ('premium', 'Premium (Unlimited)'),
+        ('free', 'Free (8 queries/day)'),
+        ('super', 'Super (Unlimited)'),
+        ('premium', 'Premium (Unlimited & Priority)'),
     ]
     tier = models.CharField(max_length=20, choices=TIER_CHOICES, default='free')
+    trial_start_date = models.DateTimeField(default=timezone.now)
     
     # Usage tracking
     prompts_used_this_month = models.IntegerField(default=0)
@@ -112,21 +155,30 @@ class UserSubscription(models.Model):
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
     
+    @property
+    def is_trial_expired(self):
+        """Evaluates to True if current time is greater than trial_start_date + 30 days"""
+        if not self.trial_start_date:
+            return False
+        return timezone.now() > (self.trial_start_date + timedelta(days=30))
+
     def __str__(self):
-        return f"{self.user.username} - {self.tier}"
+        return f"{self.user.username} - {self.tier} (Trial Expired: {self.is_trial_expired})"
     
     def can_use_bot(self):
-        """Check if user can use bot (has prompts left or is premium)"""
-        if self.is_premium:
-            from datetime import datetime
-            from django.utils import timezone
+        """Check if user can use bot (has prompts left or is premium/super)"""
+        if self.is_premium or self.tier in ['super', 'premium']:
             if self.premium_until and self.premium_until > timezone.now():
                 return True
-        return self.prompts_used_this_month < 5
+            if self.tier in ['super', 'premium']:
+                return True
+        if self.is_trial_expired:
+            return False
+        return True
 
 
 class ClaimVerification(models.Model):
-    """Store user queries and AI responses for fact-checking"""
+    """Store user queries, grounded sources, LLM model routing, and AI verdicts for fact-checking"""
     
     user = models.ForeignKey(
         User,
@@ -134,13 +186,27 @@ class ClaimVerification(models.Model):
         related_name='claim_verifications'
     )
     
-    # User's query
-    claim = models.TextField()
+    # User's query & multimodal media
+    claim = models.TextField(blank=True, default='')
+    media_url = models.TextField(blank=True, default='')
+    media_type = models.CharField(
+        max_length=20,
+        choices=[
+            ('text', 'Text'),
+            ('image', 'Image'),
+            ('video', 'Video'),
+            ('audio', 'Audio'),
+        ],
+        default='text'
+    )
     
-    # AI Response
+    # AI Response & Routing
+    verdict = models.TextField(blank=True, default='')
+    model_used = models.CharField(max_length=100, default='gemini/gemini-3.6-flash')
+    grounded_sources = models.JSONField(default=list, blank=True)
     is_fake = models.BooleanField(default=False)
     confidence_score = models.FloatField(default=0.0)  # 0-1
-    explanation = models.TextField()  # Detailed explanation
+    explanation = models.TextField(blank=True, default='')  # Detailed explanation
     sources = models.TextField(blank=True)  # Suggested sources/references
     category = models.CharField(
         max_length=50,
@@ -156,8 +222,11 @@ class ClaimVerification(models.Model):
     
     created_at = models.DateTimeField(auto_now_add=True)
     
+    class Meta:
+        ordering = ['-created_at']
+
     def __str__(self):
-        return f"{self.user.username}: {self.claim[:50]}"
+        return f"{self.user.username}: {self.claim[:50]} [{self.model_used}]"
 
 
 class PaystackPayment(models.Model):

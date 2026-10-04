@@ -28,8 +28,9 @@ urlpatterns = [
     path('flagged-posts/', flagged_posts),
     path('flagged-comments/', flagged_comments),
     
-    # AI Fact-Check Bot (Grok-like)
+    # AI Fact-Check Bot & Gateway
     path('verify-claim/', verify_claim, name='verify_claim'),
+    path('fact-check/', verify_claim, name='fact_check'),
     path('subscription/', user_subscription, name='user_subscription'),
     path('subscription/upgrade/', upgrade_subscription, name='upgrade_subscription'),
     path('verifications/', verification_history, name='verification_history'),

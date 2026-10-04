@@ -11,36 +11,34 @@ from .views import (
     search_hashtags,
     search_users,
     search_all,
-    reels_feed
+    reels_feed,
 )
 
 urlpatterns = [
-
     # Get all posts
-    path('', get_posts),
+    path('', get_posts, name='get_posts'),
 
     # Create post
-    path('create/', create_post),
+    path('create/', create_post, name='create_post'),
 
     # Like post
-    path('like/<int:post_id>/', like_post),
+    path('like/<int:post_id>/', like_post, name='like_post'),
 
     # Repost post
-    path('repost/<int:post_id>/', repost_post),
+    path('repost/<int:post_id>/', repost_post, name='repost_post'),
     
-    #feedback
-    
-    path('feed/', feed_posts),
+    # Feed
+    path('feed/', feed_posts, name='feed_posts'),
     
     # Reels feed
-    path('reels-feed/', reels_feed),
+    path('reels-feed/', reels_feed, name='reels_feed'),
 
     # Delete post
-    path('delete/<int:post_id>/', delete_post),
+    path('delete/<int:post_id>/', delete_post, name='delete_post'),
     
     # Search endpoints
-    path('search/', search_all),
-    path('search/posts/', search_posts),
-    path('search/hashtags/', search_hashtags),
-    path('search/users/', search_users),
+    path('search/', search_all, name='search_all'),
+    path('search/posts/', search_posts, name='search_posts'),
+    path('search/hashtags/', search_hashtags, name='search_hashtags'),
+    path('search/users/', search_users, name='search_users'),
 ]

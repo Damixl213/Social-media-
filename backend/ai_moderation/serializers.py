@@ -47,18 +47,21 @@ class CommentModerationSerializer(serializers.ModelSerializer):
 
 class UserSubscriptionSerializer(serializers.ModelSerializer):
     username = serializers.CharField(source='user.username', read_only=True)
+    is_trial_expired = serializers.BooleanField(read_only=True)
     
     class Meta:
         model = UserSubscription
         fields = [
             'username',
             'tier',
+            'trial_start_date',
+            'is_trial_expired',
             'prompts_used_this_month',
             'is_premium',
             'premium_until',
             'created_at'
         ]
-        read_only_fields = ['created_at', 'prompts_used_this_month']
+        read_only_fields = ['created_at', 'prompts_used_this_month', 'is_trial_expired']
 
 
 class ClaimVerificationSerializer(serializers.ModelSerializer):
@@ -71,6 +74,11 @@ class ClaimVerificationSerializer(serializers.ModelSerializer):
             'id',
             'username',
             'claim',
+            'media_url',
+            'media_type',
+            'verdict',
+            'model_used',
+            'grounded_sources',
             'is_fake',
             'confidence_score',
             'explanation',
@@ -81,6 +89,9 @@ class ClaimVerificationSerializer(serializers.ModelSerializer):
         ]
         read_only_fields = [
             'id',
+            'verdict',
+            'model_used',
+            'grounded_sources',
             'is_fake',
             'confidence_score',
             'explanation',

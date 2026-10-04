@@ -1,23 +1,19 @@
 from django.db import models
 from django.contrib.auth.models import User
-
 from users.models import Interest
 
-class Hashtag(models.Model):
 
+class Hashtag(models.Model):
     name = models.CharField(
         max_length=100,
         unique=True
     )
 
     def __str__(self):
-
         return f"#{self.name}"
 
 
 class Post(models.Model):
-   
-
     user = models.ForeignKey(
         User,
         on_delete=models.CASCADE
@@ -38,19 +34,15 @@ class Post(models.Model):
     )
 
     POST_TYPES = (
-
-    ('post', 'Post'),
-
-    ('reel', 'Reel'),
-
+        ('post', 'Post'),
+        ('reel', 'Reel'),
     )
     post_type = models.CharField(
-    max_length=20,
-    choices=POST_TYPES,
-    default='post'
+        max_length=20,
+        choices=POST_TYPES,
+        default='post'
     )
-    
-    
+
     # Likes system
     likes = models.ManyToManyField(
         User,
@@ -70,22 +62,21 @@ class Post(models.Model):
     created_at = models.DateTimeField(
         auto_now_add=True
     )
-    # hashags 
+
+    # Hashtags
     hashtags = models.ManyToManyField(
         Hashtag,
         blank=True
     )
-    
+
     interests = models.ManyToManyField(
-    Interest,
-    blank=True
-)
+        Interest,
+        blank=True
+    )
 
     # AI moderation fields
     credibility_score = models.FloatField(default=0)
-
     is_fake_news = models.BooleanField(default=False)
-
     ai_review = models.TextField(
         blank=True,
         null=True

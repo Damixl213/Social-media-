@@ -28,7 +28,7 @@ class DirectMessage(models.Model):
 
 
 class Message(models.Model):
-    """Individual message in a chat"""
+    """Individual message in a direct chat"""
     
     direct_message = models.ForeignKey(
         DirectMessage,
@@ -41,7 +41,13 @@ class Message(models.Model):
         on_delete=models.CASCADE
     )
     
-    content = models.TextField()
+    content = models.TextField(blank=True, default='')
+    
+    voice_note = models.FileField(
+        upload_to='chat/voice_notes/',
+        blank=True,
+        null=True
+    )
     
     is_read = models.BooleanField(default=False)
     
@@ -51,7 +57,7 @@ class Message(models.Model):
         ordering = ['created_at']
     
     def __str__(self):
-        return f"{self.sender.username}: {self.content[:50]}"
+        return f"{self.sender.username}: {self.content[:50] if self.content else '[Voice Note]'}"
 
 
 class GroupChat(models.Model):
@@ -65,12 +71,27 @@ class GroupChat(models.Model):
         related_name='created_groups'
     )
     
+    admins = models.ManyToManyField(
+        User,
+        related_name='admin_groups',
+        blank=True
+    )
+    
     members = models.ManyToManyField(
         User,
         related_name='group_chats'
     )
     
     description = models.TextField(blank=True)
+    
+    group_icon = models.ImageField(
+        upload_to='chat/groups/',
+        blank=True,
+        null=True
+    )
+    
+    is_public = models.BooleanField(default=True)
+    is_active = models.BooleanField(default=True)
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
@@ -80,6 +101,9 @@ class GroupChat(models.Model):
     
     def __str__(self):
         return self.name
+
+    def is_admin(self, user):
+        return user == self.creator or self.admins.filter(id=user.id).exists()
 
 
 class GroupMessage(models.Model):
@@ -96,7 +120,15 @@ class GroupMessage(models.Model):
         on_delete=models.CASCADE
     )
     
-    content = models.TextField()
+    content = models.TextField(blank=True, default='')
+    
+    voice_note = models.FileField(
+        upload_to='chat/voice_notes/',
+        blank=True,
+        null=True
+    )
+    
+    is_announcement = models.BooleanField(default=False)
     
     created_at = models.DateTimeField(auto_now_add=True)
     
@@ -104,5 +136,4 @@ class GroupMessage(models.Model):
         ordering = ['created_at']
     
     def __str__(self):
-        return f"{self.sender.username} in {self.group.name}: {self.content[:50]}"
-      
+        return f"{self.sender.username} in {self.group.name}: {self.content[:50] if self.content else '[Voice Note]'}"

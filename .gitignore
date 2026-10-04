@@ -1,0 +1,49 @@
+# Python/Django
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.db
+*.log
+.env
+backend/.env
+backend/.env.local
+frontend/.env.local
+.venv/
+venv/
+env/
+# VSCode
+.vscode/
+# OS
+.DS_Store
+Thumbs.db
+# Node/Next
+node_modules/
+.next/
+dist/
+build/
+# Media/uploads
+media/
+backend/media/
+/media/
+# Project keys and sensitive JSON
+my-project-*.json
+*.pem
+*.key
+*.crt
+# Misc
+coverage/
+.idea/
+
+# Ignore IDE/editor settings
+*.sublime-workspace
+*.sublime-project
+
+# Ignore user-specific files
+*.log
+
+# Ensure database and secret files are ignored
+db.sqlite3
+
+# Keep package lock files tracked (except if you want them ignored)
+# package-lock.json
+# yarn.lock

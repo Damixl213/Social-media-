@@ -50,8 +50,7 @@ def calculate_feed_score(post, user, weights=None):
     score = 0
     
     # 1. Follow score (50%)
-    user_following = user.profile.followers.all()
-    if post.user in user_following:
+    if hasattr(post.user, 'profile') and post.user.profile.followers.filter(id=user.id).exists():
         score += weights['follow_weight']
     
     # 2. Interest score (30%)
@@ -85,31 +84,37 @@ def calculate_feed_score(post, user, weights=None):
     return score
 
 
-def get_personalized_feed(user, limit=10, days=30):
-    """Get personalized feed for a user"""
+def get_personalized_feed(user, limit=50, days=30):
+    """Get personalized feed for a user combining followed accounts, interests, and discovery"""
     
     time_window = timezone.now() - timedelta(days=days)
     
-    user_interests = user.profile.interests.all()
-    user_following = user.profile.followers.all()
+    # Get user interests
+    try:
+        user_interests = user.profile.interests.all()
+    except:
+        user_interests = []
+        
+    # Get user IDs of people this user is following
+    following_user_ids = list(User.objects.filter(profile__followers=user).values_list('id', flat=True))
     
-    # Get posts from time window
-    posts = Post.objects.filter(
-        created_at__gte=time_window
-    )
+    # Base query for posts in time window
+    base_posts = Post.objects.filter(created_at__gte=time_window)
     
-    # Priority 1: Posts from followed users
-    if user_following.exists():
-        followed_posts = posts.filter(user__in=user_following).order_by('-created_at')
-        return followed_posts[:limit]
+    # Priority: Followed users + matching interests + own posts + recent
+    query = Q(user=user)
+    if following_user_ids:
+        query |= Q(user_id__in=following_user_ids)
+    if user_interests and hasattr(user_interests, 'exists') and user_interests.exists():
+        query |= Q(interests__in=user_interests)
+        
+    personalized_posts = base_posts.filter(query).distinct().order_by('-created_at')
     
-    # Priority 2: Posts matching user interests
-    if user_interests.exists():
-        interest_posts = posts.filter(interests__in=user_interests).distinct().order_by('-created_at')
-        return interest_posts[:limit]
+    # If personalized results are fewer than 10, fall back / backfill with general recent posts
+    if personalized_posts.count() < 10:
+        return base_posts.order_by('-created_at')[:limit]
     
-    # Fallback: Return newest posts
-    return posts.order_by('-created_at')[:limit]
+    return personalized_posts[:limit]
 
 
 def get_trending_reels(limit=50):

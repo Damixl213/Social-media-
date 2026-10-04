@@ -1,18 +1,17 @@
+import re
 from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404
 from django.db.models import Q
-from rest_framework.decorators import api_view
+
+from rest_framework.decorators import api_view, permission_classes
 from rest_framework.response import Response
 from rest_framework import status
-from rest_framework.permissions import AllowAny
-from .models import (Post, Hashtag)
+from rest_framework.pagination import PageNumberPagination
+from rest_framework.permissions import IsAuthenticated, AllowAny
+
+from .models import Post, Hashtag
 from .serializers import PostSerializer, HashtagSerializer
 from users.serializers import UserSearchSerializer
-import re
-from rest_framework.decorators import (api_view, permission_classes)
-from rest_framework.pagination import (PageNumberPagination)
-from rest_framework.permissions import IsAuthenticated
-
 
 
 # =========================
@@ -20,12 +19,33 @@ from rest_framework.permissions import IsAuthenticated
 # =========================
 @api_view(['GET'])
 def get_posts(request):
+    post_type = request.query_params.get('post_type')
+    user_id = request.query_params.get('user') or request.query_params.get('user_id')
+    
+    posts = Post.objects.all().select_related('user', 'user__profile').prefetch_related('hashtags', 'likes')
+    
+    # Filter private posts
+    if request.user.is_authenticated:
+        posts = posts.exclude(
+            Q(user__profile__is_private=True) & 
+            ~Q(user=request.user) & 
+            ~Q(user__profile__followers=request.user)
+        )
+    else:
+        posts = posts.exclude(user__profile__is_private=True)
 
-    posts = Post.objects.all().order_by('-created_at')
+    if post_type:
+        posts = posts.filter(post_type=post_type)
+    if user_id:
+        posts = posts.filter(user_id=user_id)
 
-    serializer = PostSerializer(posts, many=True)
+    posts = posts.order_by('-created_at').distinct()
 
-    return Response(serializer.data)
+    paginator = PageNumberPagination()
+    paginator.page_size = 20
+    result_page = paginator.paginate_queryset(posts, request)
+    serializer = PostSerializer(result_page, many=True, context={'request': request})
+    return paginator.get_paginated_response(serializer.data)
 
 
 # =========================
@@ -34,99 +54,81 @@ def get_posts(request):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated])
 def create_post(request):
-
     serializer = PostSerializer(
-        data=request.data
+        data=request.data,
+        context={'request': request}
     )
 
     if serializer.is_valid():
-
         post = serializer.save(
             user=request.user
         )
 
-        # Extract hashtags
-        caption = post.caption
+        caption = post.caption or ''
+        hashtags = re.findall(r"#(\w+)", caption)
 
-        hashtags = re.findall(
-            r"#(\w+)",
-            caption
-        )
-
-        for tag in hashtags:
-
-            hashtag, created = Hashtag.objects.get_or_create(
-                name=tag.lower()
+        for tag_name in hashtags:
+            hashtag, _ = Hashtag.objects.get_or_create(
+                name=tag_name.lower()
             )
-
             post.hashtags.add(hashtag)
 
         return Response(
-            PostSerializer(post).data
+            PostSerializer(post, context={'request': request}).data,
+            status=status.HTTP_201_CREATED
         )
 
-    return Response(serializer.errors)
+    return Response(
+        serializer.errors,
+        status=status.HTTP_400_BAD_REQUEST
+    )
+
 
 # =========================
-# New POST
+# FEED POSTS
 # =========================
-
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def feed_posts(request):
-
-    user = request.user
+    # Retrieve user IDs of followed accounts from Profile.followers relationship
+    following_user_ids = list(request.user.following.values_list('user_id', flat=True))
     
-    # Import personalized feed utility
-    from .utils import get_personalized_feed
-
-    # Get personalized feed (max 100 posts)
-    posts = get_personalized_feed(user, limit=100, days=30)
+    # Retrieve posts from followed users + user's own posts
+    posts = Post.objects.filter(
+        Q(user_id__in=following_user_ids) | Q(user=request.user)
+    ).select_related('user', 'user__profile').prefetch_related('hashtags', 'likes').order_by('-created_at').distinct()
 
     paginator = PageNumberPagination()
+    paginator.page_size = 20
+    result_page = paginator.paginate_queryset(posts, request)
+    serializer = PostSerializer(result_page, many=True, context={'request': request})
+    return paginator.get_paginated_response(serializer.data)
 
-    paginator.page_size = 10
 
-    result_page = paginator.paginate_queryset(
-        posts,
-        request
-    )
-
-    serializer = PostSerializer(
-        result_page,
-        many=True
-    )
-
-    return paginator.get_paginated_response(
-        serializer.data
-    )
 # =========================
-# LIKE / UNLIKE POST
+# LIKE POST
 # =========================
 @api_view(['POST'])
 def like_post(request, post_id):
-
-    user_id = request.data.get('user')
-
     post = get_object_or_404(Post, id=post_id)
 
-    user = User.objects.get(id=user_id)
-
-    # Unlike
-    if user in post.likes.all():
-
-        post.likes.remove(user)
-
-        return Response({
-            "message": "Post unliked"
-        })
-
-    # Like
+    if request.user.is_authenticated:
+        user = request.user
     else:
+        user_id = request.data.get('user')
+        if not user_id:
+            return Response({'error': 'Authentication required'}, status=status.HTTP_401_UNAUTHORIZED)
+        user = get_object_or_404(User, id=user_id)
 
+    if user in post.likes.all():
+        post.likes.remove(user)
+        return Response({
+            "message": "Post unliked",
+            "is_liked": False,
+            "total_likes": post.total_likes()
+        })
+    else:
         post.likes.add(user)
-        
-        # Create like notification (only if liking own post)
         if post.user != user:
             from users.models import Notification
             Notification.objects.create(
@@ -135,9 +137,10 @@ def like_post(request, post_id):
                 actor=user,
                 post=post
             )
-
         return Response({
-            "message": "Post liked"
+            "message": "Post liked",
+            "is_liked": True,
+            "total_likes": post.total_likes()
         })
 
 
@@ -145,151 +148,154 @@ def like_post(request, post_id):
 # REPOST POST
 # =========================
 @api_view(['POST'])
+@permission_classes([IsAuthenticated])
 def repost_post(request, post_id):
-
-    user_id = request.data.get('user')
-    
-    caption = request.data.get('caption', '')
-
     original_post = get_object_or_404(Post, id=post_id)
+    action = request.data.get('action')
 
-    user = User.objects.get(id=user_id)
+    existing_repost = Post.objects.filter(
+        user=request.user,
+        repost_of=original_post
+    ).first()
 
+    if action == 'undo':
+        if existing_repost:
+            existing_repost.delete()
+            return Response({
+                "message": "Repost removed",
+                "is_reposted": False,
+                "total_reposts": original_post.total_reposts()
+            }, status=status.HTTP_200_OK)
+        return Response({"message": "Not reposted"}, status=status.HTTP_400_BAD_REQUEST)
+
+    if existing_repost:
+        return Response({
+            "error": "You have already reposted this post. Click again to undo.",
+            "already_reposted": True,
+            "is_reposted": True,
+            "total_reposts": original_post.total_reposts()
+        }, status=status.HTTP_400_BAD_REQUEST)
+
+    caption = request.data.get('caption', f"Reposted: {original_post.caption[:50]}")
     repost = Post.objects.create(
-        user=user,
-        repost_of=original_post,
-        caption= caption
+        user=request.user,
+        caption=caption,
+        image=original_post.image,
+        video=original_post.video,
+        post_type=original_post.post_type,
+        repost_of=original_post
     )
-    
-    # Create repost notification (only if reposting someone else's post)
-    if original_post.user != user:
+
+    for tag in original_post.hashtags.all():
+        repost.hashtags.add(tag)
+
+    if original_post.user != request.user:
         from users.models import Notification
         Notification.objects.create(
             user=original_post.user,
             notification_type='repost',
-            actor=user,
+            actor=request.user,
             post=original_post
         )
 
-    serializer = PostSerializer(repost)
-
-    return Response(
-        serializer.data,
-        status=status.HTTP_201_CREATED
-    )
+    return Response({
+        "message": "Post reposted successfully",
+        "is_reposted": True,
+        "total_reposts": original_post.total_reposts(),
+        "post": PostSerializer(repost, context={'request': request}).data
+    }, status=status.HTTP_201_CREATED)
 
 
 # =========================
 # DELETE POST
 # =========================
 @api_view(['DELETE'])
+@permission_classes([IsAuthenticated])
 def delete_post(request, post_id):
-
     post = get_object_or_404(Post, id=post_id)
 
+    if post.user != request.user and not request.user.is_staff:
+        return Response(
+            {"error": "You do not have permission to delete this post"},
+            status=status.HTTP_403_FORBIDDEN
+        )
+
     post.delete()
-
-    return Response({
-        "message": "Post deleted successfully"
-    })  
+    return Response(
+        {"message": "Post deleted successfully"},
+        status=status.HTTP_200_OK
+    )
 
 
 # =========================
-# SEARCH SYSTEM
+# SEARCH
 # =========================
-
 @api_view(['GET'])
 def search_posts(request):
-    """Search posts by caption, hashtags"""
-    query = request.query_params.get('q', '').strip()
-    
-    if not query or len(query) < 2:
-        return Response({
-            "error": "Search query must be at least 2 characters"
-        }, status=status.HTTP_400_BAD_REQUEST)
-    
-    # Search in caption and hashtags
+    query = request.query_params.get('q', '')
+    if not query:
+        return Response([])
+
     posts = Post.objects.filter(
         Q(caption__icontains=query) |
         Q(hashtags__name__icontains=query)
-    ).distinct().order_by('-created_at')
-    
-    paginator = PageNumberPagination()
-    paginator.page_size = 20
-    
-    result_page = paginator.paginate_queryset(posts, request)
-    serializer = PostSerializer(result_page, many=True)
-    
-    return paginator.get_paginated_response(serializer.data)
+    ).distinct()
+
+    serializer = PostSerializer(posts, many=True, context={'request': request})
+    return Response(serializer.data)
 
 
 @api_view(['GET'])
 def search_hashtags(request):
-    """Search hashtags by name"""
-    query = request.query_params.get('q', '').strip()
-    
-    if not query or len(query) < 1:
-        return Response({
-            "error": "Search query must be at least 1 character"
-        }, status=status.HTTP_400_BAD_REQUEST)
-    
-    hashtags = Hashtag.objects.filter(
-        name__icontains=query
-    ).order_by('name')[:20]
-    
+    query = request.query_params.get('q', '')
+    if not query:
+        return Response([])
+
+    hashtags = Hashtag.objects.filter(name__icontains=query)
     serializer = HashtagSerializer(hashtags, many=True)
     return Response(serializer.data)
 
 
 @api_view(['GET'])
 def search_users(request):
-    """Search users by username or email"""
-    query = request.query_params.get('q', '').strip()
-    
-    if not query or len(query) < 2:
-        return Response({
-            "error": "Search query must be at least 2 characters"
-        }, status=status.HTTP_400_BAD_REQUEST)
-    
+    query = request.query_params.get('q', '')
+    if not query:
+        return Response([])
+
     users = User.objects.filter(
         Q(username__icontains=query) |
         Q(email__icontains=query)
-    ).exclude(username='AnonymousUser')[:20]
-    
-    serializer = UserSearchSerializer(users, many=True)
+    ).exclude(username='AnonymousUser')
+
+    serializer = UserSearchSerializer(users, many=True, context={'request': request})
     return Response(serializer.data)
 
 
 @api_view(['GET'])
 def search_all(request):
-    """Combined search across posts, users, and hashtags"""
     query = request.query_params.get('q', '').strip()
-    
-    if not query or len(query) < 2:
+    if not query:
         return Response({
-            "error": "Search query must be at least 2 characters"
-        }, status=status.HTTP_400_BAD_REQUEST)
-    
-    # Search posts
+            'posts': [],
+            'users': [],
+            'hashtags': [],
+        })
+
     posts = Post.objects.filter(
         Q(caption__icontains=query) |
         Q(hashtags__name__icontains=query)
     ).distinct()[:10]
-    
-    # Search users
+
     users = User.objects.filter(
         Q(username__icontains=query) |
         Q(email__icontains=query)
     ).exclude(username='AnonymousUser')[:10]
-    
-    # Search hashtags
-    hashtags = Hashtag.objects.filter(
-        name__icontains=query
-    )[:10]
-    
+
+    hashtags = Hashtag.objects.filter(name__icontains=query)[:10]
+
     return Response({
-        'posts': PostSerializer(posts, many=True).data,
-        'users': UserSearchSerializer(users, many=True).data,
+        'posts': PostSerializer(posts, many=True, context={'request': request}).data,
+        'users': UserSearchSerializer(users, many=True, context={'request': request}).data,
         'hashtags': HashtagSerializer(hashtags, many=True).data,
     })
 
@@ -297,7 +303,6 @@ def search_all(request):
 # =========================
 # REELS FEED
 # =========================
-
 @api_view(['GET'])
 def reels_feed(request):
     """Get trending reels for short-form video discovery"""
@@ -309,6 +314,6 @@ def reels_feed(request):
     paginator.page_size = 20
     
     result_page = paginator.paginate_queryset(reels, request)
-    serializer = PostSerializer(result_page, many=True)
+    serializer = PostSerializer(result_page, many=True, context={'request': request})
     
     return paginator.get_paginated_response(serializer.data)

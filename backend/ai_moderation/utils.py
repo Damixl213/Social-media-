@@ -46,61 +46,79 @@ def get_service_account_token():
 
 def analyze_toxicity(text):
     """
-    Analyze toxicity using keyword-based detection (fallback)
+    Analyze toxicity using keyword-based detection and regex patterns.
     Returns toxicity score (0-1)
     """
-    
-    # For now, use keyword-based detection as fallback
-    # (Google Perspective API is returning 404)
-    return analyze_toxicity_keywords(text)
+    score, _, _ = check_comment_toxicity(text)
+    return score
 
 
-def analyze_toxicity_keywords(text):
+def check_comment_toxicity(text):
     """
-    Simple keyword-based toxicity detection
-    Returns score (0-1)
+    Check if a comment contains offensive, abusive, hateful, or guideline-violating content.
+    Returns (toxicity_score, is_offensive, matched_terms)
     """
-    
+    if not text:
+        return 0.0, False, []
+
     toxic_keywords = {
         'severe': [
-            'asshole', 'bastard', 'bitch', 'crap', 'damn', 'dammit', 'fuck', 'shit',
+            'asshole', 'bastard', 'bitch', 'crap', 'fuck', 'fucking', 'fucked', 'shit','hell',
             'motherfucker', 'dickhead', 'retard', 'retarded', 'fag', 'faggot',
-            'nigger', 'whore', 'slut', 'cunt', 'piss', 'pissed', 'hell'
+            'nigger', 'nigga', 'whore', 'slut', 'cunt', 'piss', 'pissed',
+            'bullshit', 'jackass', 'twat', 'wanker', 'cock', 'pussy'
         ],
         'moderate': [
             'stupid', 'idiot', 'dumb', 'loser', 'hate', 'sucks', 'awful', 'terrible',
             'disgusting', 'pathetic', 'worthless', 'trash', 'garbage', 'scum',
-            'die', 'dying', 'kill', 'killing', 'rape', 'violence', 'violent'
+            'die', 'dying', 'kill', 'killing', 'rape', 'violence', 'violent',
+            'moron', 'stfu', 'shut up', 'fool', 'ugly', 'scammer', 'fraudster'
         ],
         'mild': [
-            'bad', 'wrong', 'ugly', 'gross', 'suck', 'lame', 'weird', 'creepy',
-            'annoying', 'irritating', 'rude', 'mean', 'nasty'
+            'bad', 'wrong', 'gross', 'suck', 'lame', 'weird', 'creepy',
+            'annoying', 'irritating', 'rude', 'mean', 'nasty', 'clown'
         ]
     }
-    
-    text_lower = text.lower()
-    
+
+    # Normalize text (lowercase & basic character substitution like @ -> a, 1 -> i, ! -> i, 0 -> o)
+    text_normalized = text.lower()
+    char_map = {'@': 'a', '$': 's', '0': 'o', '1': 'i', '!': 'i', '3': 'e', '5': 's', '*': ''}
+    for k, v in char_map.items():
+        text_normalized = text_normalized.replace(k, v)
+
+    matched_severe = []
+    matched_moderate = []
+    matched_mild = []
+
+    # Use regex word boundaries or search in text
+    for word in toxic_keywords['severe']:
+        pattern = r'\b' + re.escape(word) + r'\b'
+        if re.search(pattern, text_normalized) or word in text_normalized.replace(" ", ""):
+            matched_severe.append(word)
+
+    for word in toxic_keywords['moderate']:
+        pattern = r'\b' + re.escape(word) + r'\b'
+        if re.search(pattern, text_normalized):
+            matched_moderate.append(word)
+
+    for word in toxic_keywords['mild']:
+        pattern = r'\b' + re.escape(word) + r'\b'
+        if re.search(pattern, text_normalized):
+            matched_mild.append(word)
+
     score = 0.0
-    
-    # Check for severe toxicity (0.8-1.0)
-    severe_count = sum(1 for word in toxic_keywords['severe'] if word in text_lower)
-    if severe_count > 0:
-        score = min(0.8 + (severe_count * 0.05), 1.0)
-    
-    # Check for moderate toxicity (0.5-0.8)
-    if score < 0.5:
-        moderate_count = sum(1 for word in toxic_keywords['moderate'] if word in text_lower)
-        if moderate_count > 0:
-            score = 0.5 + (moderate_count * 0.1)
-    
-    # Check for mild toxicity (0.2-0.5)
-    if score < 0.2:
-        mild_count = sum(1 for word in toxic_keywords['mild'] if word in text_lower)
-        if mild_count > 0:
-            score = 0.2 + (mild_count * 0.1)
-    
-    print(f"DEBUG: Toxicity keyword-based score: {score}")
-    return min(score, 1.0)
+    if matched_severe:
+        score = min(0.8 + (len(matched_severe) * 0.1), 1.0)
+    elif matched_moderate:
+        score = min(0.5 + (len(matched_moderate) * 0.15), 0.95)
+    elif matched_mild:
+        score = min(0.2 + (len(matched_mild) * 0.1), 0.5)
+
+    all_matched = matched_severe + matched_moderate + matched_mild
+    is_offensive = (score >= 0.5) or bool(matched_severe) or bool(matched_moderate)
+
+    print(f"DEBUG: Comment toxicity score: {score:.2f}, is_offensive: {is_offensive}, matched: {all_matched}")
+    return score, is_offensive, all_matched
 
 
 def detect_fake_news_keywords(text):
