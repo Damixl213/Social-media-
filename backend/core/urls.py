@@ -7,7 +7,7 @@ from rest_framework_simplejwt.views import (
     TokenObtainPairView,
     TokenRefreshView,
 )
-
+from ai_moderation.views import analyze_image
 
 urlpatterns = [
     path('admin/', admin.site.urls),
@@ -22,6 +22,9 @@ urlpatterns = [
         
     path('api/moderation/', include('ai_moderation.urls')), 
     
+    # Roboflow Image Analysis (top-level shortcut)
+    path('api/analyze/', analyze_image, name='analyze_image'),
+
         # JWT Auth
     path('api/token/', TokenObtainPairView.as_view()),
     

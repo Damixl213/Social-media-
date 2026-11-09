@@ -47,6 +47,33 @@ def search_tavily_web(claim: str) -> list:
     if not clean_query:
         return []
 
+    # If the user is asking about LXapp platform or how to use the app, provide official
+    # social media platform context instead of searching external web indexes (which confuses LXapp with unrelated libraries)
+    app_keywords = [
+        "lxapp", "this app", "my app", "the app", "use the app", "use this app", 
+        "how does this app work", "how to use this app", "how can i use", "how do i use", 
+        "how to use lxapp", "features of lxapp", "what is lxapp", "what is this app",
+        "about lxapp", "social media app", "social media platform", "ethen"
+    ]
+    if any(k in clean_query.lower() for k in app_keywords):
+        return [
+            {
+                "title": "LXapp Social Media Platform Guide",
+                "url": "https://lxapp.com/about",
+                "snippet": (
+                    "LXapp is a modern social media platform for sharing, connecting, and discovering. "
+                    "Core features: "
+                    "1. Home Feed & Posts: Share text, photos, and videos with followers; like and comment. "
+                    "2. Reels: Browse and create short-form vertical videos. "
+                    "3. Chat: Direct 1-on-1 and group messaging with voice notes and media. "
+                    "4. Explore: Browse trending hashtags and creators. "
+                    "5. Ethen AI: Ask questions freely or switch to Fact-Check mode to verify rumors and media. "
+                    "6. Profile: Customize bio, picture, and manage followers. "
+                    "Strict instruction: LXapp is a social media application, NOT a software library, programming crate, or code repository."
+                )
+            }
+        ]
+
     tavily_api_key = os.environ.get("TAVILY_API_KEY") or os.environ.get("TAVILY_KEY") or ""
     excluded_domains = [
         "reddit.com",
@@ -54,7 +81,16 @@ def search_tavily_web(claim: str) -> list:
         "x.com",
         "facebook.com",
         "instagram.com",
-        "tiktok.com"
+        "tiktok.com",
+        "github.com",
+        "gitlab.com",
+        "bitbucket.org",
+        "crates.io",
+        "npmjs.com",
+        "pypi.org",
+        "pastebin.com",
+        "stackoverflow.com",
+        "stackexchange.com"
     ]
 
     sources = []
@@ -137,13 +173,8 @@ def _call_gemini_api(
         return None, None
 
     models_to_try = [
-        "gemini-2.0-flash",
-        "gemini-1.5-flash",
-        "gemini-2.5-flash",
-        "gemini-3.6-flash",
-        "gemini-1.5-flash-latest",
-        "gemini-1.5-pro",
-        "gemini-pro"
+        "gemini-3.8-flash",
+        "gemini-2.5-flash"
     ]
     
     contents = []
@@ -199,7 +230,7 @@ def _call_gemini_api(
     for model_name in models_to_try:
         try:
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
-            resp = requests.post(url, json=payload, headers=headers, timeout=18)
+            resp = requests.post(url, json=payload, headers=headers, timeout=2.5)
             if resp.status_code == 200:
                 data = resp.json()
                 candidates = data.get("candidates", [])
@@ -208,10 +239,14 @@ def _call_gemini_api(
                     if parts_resp and parts_resp[0].get("text"):
                         print(f"DEBUG: Gemini successfully generated response with model: {model_name}")
                         return parts_resp[0]["text"].strip(), f"gemini/{model_name}"
+            elif resp.status_code in [403, 404]:
+                logger.warning(f"Gemini {model_name} returned status {resp.status_code}. Failing over immediately to Groq.")
+                break
             else:
                 logger.warning(f"Gemini {model_name} returned status {resp.status_code}: {resp.text[:200]}")
         except Exception as e:
-            logger.warning(f"Gemini {model_name} request failed: {e}")
+            logger.warning(f"Gemini {model_name} request timed out or failed: {e}. Failing over to Groq.")
+            break
             
     return None, None
 
@@ -228,11 +263,28 @@ def _call_groq_api(
         return None, None
 
     models_to_try = [
+        "qwen/qwen3.8-27b",
+        "openai/gpt-oss-120b",
+        "openai/gpt-oss-20b",
         "llama-3.3-70b-versatile",
         "llama-3.1-8b-instant",
         "llama3-70b-8192",
         "mixtral-8x7b-32768"
     ]
+    
+    # Dynamically discover active chat models from Groq if needed
+    try:
+        disc_resp = requests.get("https://api.groq.com/openai/v1/models", headers={"Authorization": f"Bearer {groq_key}"}, timeout=4)
+        if disc_resp.status_code == 200:
+            available = [
+                m["id"] for m in disc_resp.json().get("data", [])
+                if not any(x in m["id"].lower() for x in ["whisper", "guard", "safeguard"])
+            ]
+            for m in available:
+                if m not in models_to_try:
+                    models_to_try.append(m)
+    except Exception:
+        pass
     
     messages = [{"role": "system", "content": system_instruction}]
     if conversation_history and isinstance(conversation_history, list):
@@ -255,9 +307,9 @@ def _call_groq_api(
                 "model": model_name,
                 "messages": messages,
                 "temperature": 0.25,
-                "max_tokens": 1200
+                "max_tokens": 1500
             }
-            resp = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=10)
+            resp = requests.post("https://api.groq.com/openai/v1/chat/completions", headers=headers, json=payload, timeout=12)
             if resp.status_code == 200:
                 data = resp.json()
                 choices = data.get("choices", [])
@@ -272,6 +324,107 @@ def _call_groq_api(
             logger.warning(f"Groq {model_name} request failed: {e}")
             
     return None, None
+
+
+def _synthesize_grounded_answer(question: str, sources: list) -> tuple[str, str]:
+    """Synthesizes Tavily web search snippets or platform knowledge into a helpful, conversational answer for questions"""
+    clean_q = question.strip()
+    query_lower = clean_q.lower()
+    app_indicators = ["lxapp", "this app", "my app", "the app", "use the app", "how can i use", "how do i use", "how to use", "features"]
+    if any(k in query_lower for k in app_indicators):
+        answer = (
+            "Here is how you can use LXapp:\n\n"
+            "• **Home Feed & Posts**: Scroll through updates from accounts you follow. You can create your own posts with text, photos, and videos, as well as like, comment, and share content.\n\n"
+            "• **Reels**: Watch and discover entertaining short-form vertical videos, or record and publish your own reels to showcase your creativity.\n\n"
+            "• **Messages**: Connect in real time with friends via direct messages and group chats, complete with media and voice sharing.\n\n"
+            "• **Explore**: Discover trending topics, hashtags, and new creators across the community.\n\n"
+            "• **Ethen AI (Ask & Fact-Check)**:\n"
+            "  - **Ask Mode**: Chat with me anytime to ask questions, learn new things, or get assistance.\n"
+            "  - **Verify Mode**: Submit claims, rumors, news stories, photos, or audio clips to conduct a forensic fact-check with verified global sources.\n\n"
+            "• **Profile**: Personalize your profile picture, bio, and review your posts, followers, and saved bookmarks.\n\n"
+            "If you have any specific feature you'd like help with, just let me know!"
+        )
+        return answer, "lxapp-platform-guide"
+
+    if sources:
+        citations_markdown = "\n".join([
+            f"- [{s.get('title', 'Reference')}]({s.get('url', 'https://lxapp.com')}): {s.get('snippet', '')[:160]}..."
+            for s in sources[:3]
+        ])
+        snippets_text = " ".join([s.get("snippet", "") for s in sources[:2] if s.get("snippet")])
+        if snippets_text:
+            answer = (
+                f"{snippets_text.strip()}\n\n"
+                f"**References & Useful Sources:**\n{citations_markdown}"
+            )
+        else:
+            answer = (
+                f"Regarding \"{clean_q}\", here is the relevant factual context gathered:\n\n"
+                f"**References & Useful Sources:**\n{citations_markdown}"
+            )
+    else:
+        answer = f"Hello! Regarding \"{clean_q}\", I am here to assist and explore this topic with you. Feel free to ask more details or verify any specific claim!"
+
+    return answer, "lxapp-conversational-synthesizer"
+
+
+def sanitize_ai_response(content: str, mode: str = "ask", query: str = "") -> str:
+    """
+    Sanitizes LLM outputs to guarantee:
+    1. In 'ask' mode: Strips any accidental fact-checker verdict tags (**[TRUE]**, **[FALSE/FAKE]**, **[UNVERIFIED]**).
+    2. Strict Anti-Leak & Source Code Protection:
+       If the user asked about LXapp or using the app, blocks any hallucinated code, Rust crate references
+       (e.g., 'lingxia_lxapp', 'use lingxia_lxapp', 'cargo', 'fn main()'), or programming scripts,
+       replacing them with an authoritative, friendly end-user guide to LXapp's social media features.
+    3. Normalizes text formatting for optimal readability.
+    """
+    if not content:
+        return ""
+
+    sanitized = content.strip()
+
+    # 1. In 'ask' mode, strictly strip fact-check verdict tags
+    if mode == 'ask':
+        import re
+        sanitized = re.sub(r'^\s*\*\*\[(TRUE|FALSE/FAKE|UNVERIFIED|FALSE|VERIFIED)\]\*\*\s*\n*', '', sanitized, flags=re.IGNORECASE)
+        sanitized = re.sub(r'\*\*\[(TRUE|FALSE/FAKE|UNVERIFIED|FALSE|VERIFIED)\]\*\*', '', sanitized, flags=re.IGNORECASE)
+        sanitized = re.sub(r'^\s*Verdict:\s*(True|False|Unverified|Fake)\b\s*\n*', '', sanitized, flags=re.IGNORECASE)
+        sanitized = sanitized.strip()
+
+    # 2. Strict Anti-Leak & Source Code Protection for LXapp queries
+    query_lower = (query or "").lower()
+    app_indicators = ["lxapp", "this app", "my app", "the app", "use the app", "how can i use", "how do i use", "how to use", "features"]
+    is_about_app = any(ind in query_lower for ind in app_indicators)
+
+    code_leak_signals = [
+        "lingxia_lxapp",
+        "use lingxia_lxapp",
+        "linguistic extractor",
+        "extern crate",
+        "fn main()",
+        "cargo add",
+        "npm install",
+        "pip install",
+        "```rust",
+        "```python"
+    ]
+    has_leaked_code = any(sig in sanitized.lower() for sig in code_leak_signals)
+
+    if (is_about_app and has_leaked_code) or (is_about_app and "```" in sanitized):
+        sanitized = (
+            "Here is how you can use LXapp:\n\n"
+            "• **Home Feed**: Scroll through posts from creators and friends. Share your thoughts, photos, and videos, and interact by liking and commenting.\n\n"
+            "• **Reels**: Enjoy full-screen, entertaining short-form vertical videos. You can also create and upload your own reels to showcase your creativity.\n\n"
+            "• **Direct & Group Messages**: Chat in real time with friends, join group conversations, and share voice notes and multimedia.\n\n"
+            "• **Explore & Discover**: Search for trending topics, hashtags, and new creators across the platform.\n\n"
+            "• **Ethen AI Assistant**:\n"
+            "  - **Ask Mode**: Ask general knowledge questions, get recommendations, brainstorm ideas, and chat casually.\n"
+            "  - **Verify Mode**: Submit claims, news articles, rumors, or upload images and audio to conduct a forensic fact-check with verified sources.\n\n"
+            "• **Profile**: Personalize your profile picture, bio, and manage your posts, followers, and saved bookmarks.\n\n"
+            "Feel free to ask me if you want help with any specific feature!"
+        )
+
+    return sanitized
 
 
 def _synthesize_grounded_verdict(claim: str, sources: list) -> tuple[str, str]:
@@ -301,8 +454,8 @@ def _synthesize_grounded_verdict(claim: str, sources: list) -> tuple[str, str]:
     if is_debunked:
         verdict = (
             "**[FALSE/FAKE]**\n\n"
-            f"Based on verified scientific and factual consensus, the claim \"{claim}\" is **false**. "
-            "Biologically and physically, humans lack the required muscle mass, wing span, and metabolic output to achieve self-propelled flight like birds.\n\n"
+            f"Based on verified cross-checked sources, the claim \"{claim}\" is **false or unsubstantiated**. "
+            "Available factual evidence and consensus contradict the stated details.\n\n"
             f"**Authoritative Citations & Evidence:**\n{citations_markdown}"
         )
     elif is_confirmed:
@@ -328,12 +481,13 @@ def call_litellm_with_fallback(
     sources: list = None,
     media_bytes: bytes = None,
     mime_type: str = None,
-    conversation_history: list = None
+    conversation_history: list = None,
+    mode: str = "verify"
 ) -> tuple[str, str]:
     """
     Executes completion via high-speed AI Gateway:
     1. Primary: Google Gemini Flash Multimodal REST API (Vision + Audio + Multi-Turn Chat)
-    2. Failover: Groq Cloud API (LLaMA 3.3 70B Multi-Turn Chat)
+    2. Failover: Groq Cloud API (Multi-Turn Chat)
     3. LiteLLM completion (if installed)
     4. Smart Grounded Tavily Knowledge Synthesis (smart, informative, zero lag)
     """
@@ -359,7 +513,7 @@ def call_litellm_with_fallback(
         verdict, model = _call_groq_api(
             groq_key, 
             system_instruction, 
-            user_prompt,
+            user_prompt, 
             conversation_history=conversation_history
         )
         if verdict:
@@ -372,7 +526,7 @@ def call_litellm_with_fallback(
         if gemini_key:
             try:
                 res = litellm.completion(
-                    model="gemini/gemini-3.6-flash",
+                    model="gemini/gemini-2.5-flash",
                     messages=[
                         {"role": "system", "content": system_instruction},
                         {"role": "user", "content": user_prompt}
@@ -382,24 +536,15 @@ def call_litellm_with_fallback(
                 )
                 content = res.choices[0].message.content.strip()
                 if content:
-                    return content, "gemini/gemini-3.6-flash"
+                    return content, "gemini/gemini-2.5-flash"
             except Exception:
-                res = litellm.completion(
-                    model="gemini/gemini-2.0-flash",
-                    messages=[
-                        {"role": "system", "content": system_instruction},
-                        {"role": "user", "content": user_prompt}
-                    ],
-                    api_key=gemini_key,
-                    timeout=12
-                )
-                content = res.choices[0].message.content.strip()
-                if content:
-                    return content, "gemini/gemini-2.0-flash"
+                pass
     except Exception:
         pass
 
     # 4. Smart Grounded Tavily Knowledge Synthesis
+    if mode == "ask":
+        return _synthesize_grounded_answer(claim, sources or [])
     return _synthesize_grounded_verdict(claim, sources or [])
 
 
@@ -533,6 +678,10 @@ def verify_claim(request):
     """
     user = request.user
     claim = request.data.get('claim', '').strip()
+    mode = (request.data.get('mode') or request.query_params.get('mode') or 'verify').strip().lower()
+    if mode not in ['ask', 'verify']:
+        mode = 'verify'
+
     post_id = request.data.get('post_id') or request.query_params.get('post_id')
     uploaded_file = request.FILES.get('media') or request.FILES.get('file')
     history_raw = request.data.get('history') or request.data.get('messages')
@@ -599,12 +748,12 @@ def verify_claim(request):
 
     if not claim and not media_bytes and not conversation_history:
         return Response(
-            {'error': 'A claim text, post ID, or media file (video/audio/image) is required.', 'status': 'INVALID_REQUEST'},
+            {'error': 'A question text, claim, post ID, or media file is required.', 'status': 'INVALID_REQUEST'},
             status=status.HTTP_400_BAD_REQUEST
         )
     
     if not claim:
-        claim = f"Multimodal fact-check of {media_type} content"
+        claim = f"Multimodal analysis of {media_type} content"
 
     # 3. Retrieve or initialize user subscription
     subscription, created = UserSubscription.objects.get_or_create(
@@ -624,7 +773,7 @@ def verify_claim(request):
     except Exception:
         pass
     
-    # 5. Grounded Tavily AI Search Pipeline (Domain Filtering)
+    # 5. Grounded Tavily AI Search Pipeline
     sources = search_tavily_web(claim)
     sources_context_text = "\n".join([
         f"- [{s.get('title')}]({s.get('url')}): {s.get('snippet')}"
@@ -634,47 +783,84 @@ def verify_claim(request):
     # 6. Conversational, Multimodal & Personality Prompt Construction (Ethen)
     is_followup = bool(conversation_history and len(conversation_history) > 0)
     username = user.first_name or user.username or "friend"
-
-    system_instruction = (
-        f"You are Ethen, the friendly, intelligent, highly educative AI assistant and Fact-Checker on LXapp.\n"
-        f"You are conversing with {username}.\n\n"
-        "CORE IDENTITY & PERSONALITY RULES:\n"
-        "1. IDENTITY: Your name is Ethen. If anyone greets you (e.g. 'hello', 'hi', 'hey', 'what is your name?'), reply warmly and cordially as Ethen (e.g. 'Hi there! My name is Ethen. How are you doing today, {username}?').\n"
-        "2. CONVERSATIONAL & CASUAL CHAT: If the user asks questions not related to fact-checking, or shares personal thoughts, talk naturally, warmly, and helpfully like a knowledgeable peer named Ethen. Address them warmly by their name.\n"
-        "3. FACT-CHECKING & EDUCATIVE REASONING:\n"
-        "   - When given a claim, headline, image, audio recording, or video to verify, be deeply EDUCATIVE, objective, and clear.\n"
-        "   - VISUAL & ACOUSTIC INSPECTION: Inspect visual frames and listen to audio recordings for deepfakes, speech, on-screen text, and claims.\n"
-        "   - Mandatory Verdict Header for Claims/News: When evaluating factual claims or news, start the VERY FIRST line of your answer with exactly one of these labels:\n"
-        "       * **[TRUE]** (if the content, video, or audio claims are factual and verifiable)\n"
-        "       * **[FALSE/FAKE]** (if the content, video, or audio claims are false, deepfakes, or misinformation)\n"
-        "       * **[UNVERIFIED]** (if evidence is inconclusive, contradictory, or unconfirmed)\n"
-        "   - Provide an insightful, well-explained breakdown referencing evidence and clickable markdown citations [Source Title](URL).\n"
-        "   - Check-in Question: At the very end of your explanation, warmly check in with the user (e.g., 'Does this explanation make sense to you, {username}, or is there anything that feels confusing? Feel free to ask more!').\n"
-        "4. TONE: Warm, educational, patient, approachable, and intellectually sharp."
-    )
-
     media_description = f" [Attached Media: {media_type.upper()} ({mime_type})]" if media_bytes else ""
-    user_prompt = (
-        f"USER MESSAGE / CLAIM FROM {username.upper()}:\n\"{claim}\"{media_description}\n\n"
-        f"GROUNDED WEB CITATION CONTEXT:\n{sources_context_text}\n\n"
-        f"Respond warmly and educatively as Ethen following your personality instructions."
-    )
+
+    if mode == 'ask':
+        system_instruction = (
+            f"You are Ethen, a friendly, intelligent, and highly knowledgeable AI assistant on LXapp.\n"
+            f"You are conversing with {username}.\n\n"
+            "STRICT PRIVACY, SECURITY & ANTI-LEAK RESTRICTIONS:\n"
+            "1. NEVER output or generate source code, programming scripts (Python, Rust, JavaScript, TypeScript, SQL, Bash), internal repository files, API keys, database schemas, or backend implementation details.\n"
+            "2. NEVER reference external software libraries, packages, or crates (such as 'lingxia_lxapp', 'crates.io', 'cargo', etc.).\n"
+            "3. If the user asks how to use LXapp, what LXapp is, or asks about features, explain purely from an end-user UI perspective as a social media application (Feed, Posts, Reels, Chat, Explore, Ethen AI, Profile). NEVER provide code or technical CLI commands.\n\n"
+            "LXAPP PLATFORM KNOWLEDGE (FOR END USERS):\n"
+            "- Home Feed: Share text, photos, and video posts; like, comment, and connect.\n"
+            "- Reels: Short-form vertical video scrolling and creator uploads.\n"
+            "- Chat: Real-time 1-on-1 direct messages and group chats with voice notes and media.\n"
+            "- Explore: Trending topics, hashtags, and creator discovery.\n"
+            "- Ethen AI: Built-in assistant with two modes: 'Ask Mode' (conversational Q&A) and 'Verify Mode' (forensic claim fact-checking).\n"
+            "- Profile: Custom avatar, bio, follower management, and bookmarks.\n\n"
+            "INSTRUCTIONS FOR ANSWERING QUESTIONS:\n"
+            "1. DIRECT & HELPFUL: Answer questions clearly, accurately, and politely.\n"
+            "2. STRICTLY DO NOT FACT-CHECK: The user is in 'Ask' mode having a normal conversation or asking a question, NOT submitting a claim to verify. "
+            "NEVER output verdict headers like **[TRUE]**, **[FALSE/FAKE]**, or **[UNVERIFIED]**. Do not evaluate whether the user's question is true or false.\n"
+            "3. CLEAN TYPOGRAPHY: Write in natural, easy-to-read prose. Avoid cluttering text with excessive bolding or raw asterisks. Use clean bullet points for lists.\n"
+            "4. TONE: Warm, educational, personable, engaging, and clear."
+        )
+        user_prompt = (
+            f"USER QUESTION / MESSAGE FROM {username.upper()}:\n\"{claim}\"{media_description}\n\n"
+            f"RELEVANT BACKGROUND CONTEXT (IF APPLICABLE):\n{sources_context_text}\n\n"
+            f"Answer {username}'s question warmly, thoroughly, and directly as Ethen. Strictly avoid code blocks or fact-checker verdict tags."
+        )
+    else:
+        system_instruction = (
+            f"You are Ethen, the expert forensic AI Fact-Checker on LXapp.\n"
+            f"You are conducting a forensic claim verification for {username}.\n\n"
+            "STRICT PRIVACY & ANTI-LEAK RESTRICTIONS:\n"
+            "- NEVER output source code, programming scripts (Python, Rust, JS, SQL), or backend implementation details.\n"
+            "- Focus strictly on forensic fact-checking of the claim or media provided.\n\n"
+            "FACT-CHECKING RULES:\n"
+            "1. MANDATORY VERDICT HEADER: On the VERY FIRST line of your answer, output exactly one of these labels:\n"
+            "   * **[TRUE]** (if the claim/media is verified and factually accurate)\n"
+            "   * **[FALSE/FAKE]** (if the claim/media is false, fabricated, debunked, or misinformation)\n"
+            "   * **[UNVERIFIED]** (if evidence is inconclusive, unsubstantiated, or disputed)\n"
+            "2. DETAILED ANALYSIS: Provide an educational, thorough breakdown explaining why, citing verified evidence.\n"
+            "3. CITATIONS: Include verified source links in markdown [Source Name](URL).\n"
+            "4. CLEAN FORMATTING: Use clean, well-spaced paragraphs and readable markdown.\n"
+            "5. TONE: Objective, authoritative, educational, and patient."
+        )
+        user_prompt = (
+            f"CLAIM / CONTENT TO FACT-CHECK FROM {username.upper()}:\n\"{claim}\"{media_description}\n\n"
+            f"GROUNDED WEB CITATION CONTEXT:\n{sources_context_text}\n\n"
+            f"Fact-check this claim thoroughly with a clear verdict label on the first line."
+        )
 
     # 7. Fault-Tolerant Multimodal Routing (Gemini Vision+Audio+History -> Groq Fallback -> Smart Synthesis)
     verdict, model_used = call_litellm_with_fallback(
         system_instruction, 
         user_prompt, 
         claim=claim, 
-        sources=sources,
-        media_bytes=media_bytes,
-        mime_type=mime_type,
-        conversation_history=conversation_history
+        sources=sources, 
+        media_bytes=media_bytes, 
+        mime_type=mime_type, 
+        conversation_history=conversation_history,
+        mode=mode
     )
 
+    # Sanitize verdict / response against code leaks and unwanted verdict tags in ask mode
+    verdict = sanitize_ai_response(verdict, mode=mode, query=claim)
+
     # Determine classification metadata
-    is_fake = "**[FALSE/FAKE]**" in verdict
-    category = "misinformation" if is_fake else "legitimate" if "**[TRUE]**" in verdict else "unverified"
-    confidence_score = 0.94 if "**[TRUE]**" in verdict else 0.90 if is_fake else 0.50
+    if mode == 'ask':
+        is_fake = False
+        is_true = False
+        category = "qa"
+        confidence_score = None
+    else:
+        is_fake = ("**[FALSE/FAKE]**" in verdict)
+        is_true = ("**[TRUE]**" in verdict)
+        category = "misinformation" if is_fake else ("legitimate" if is_true else "unverified")
+        confidence_score = 0.94 if is_true else (0.90 if is_fake else 0.50)
 
     # 8. Create verification record in DB (with automated schema healing)
     try:
@@ -687,9 +873,9 @@ def verify_claim(request):
             model_used=model_used,
             grounded_sources=sources,
             is_fake=is_fake,
-            confidence_score=confidence_score,
+            confidence_score=confidence_score or 0.0,
             explanation=verdict,
-            sources=", ".join([s.get('title', '') for s in sources[:3]]),
+            sources=", ".join([s.get('title', '') for s in sources[:3]]) if mode == 'verify' else "",
             category=category
         )
     except Exception as db_err:
@@ -706,9 +892,9 @@ def verify_claim(request):
                 model_used=model_used,
                 grounded_sources=sources,
                 is_fake=is_fake,
-                confidence_score=confidence_score,
+                confidence_score=confidence_score or 0.0,
                 explanation=verdict,
-                sources=", ".join([s.get('title', '') for s in sources[:3]]),
+                sources=", ".join([s.get('title', '') for s in sources[:3]]) if mode == 'verify' else "",
                 category=category
             )
         except Exception:
@@ -737,9 +923,13 @@ def verify_claim(request):
 
     response_data['status'] = 'SUCCESS'
     response_data['tier'] = subscription.tier
-    response_data['verdict'] = verdict
+    response_data['mode'] = mode
+    response_data['is_fact_check'] = (mode == 'verify')
+    response_data['verdict'] = verdict if mode == 'verify' else None
+    response_data['answer'] = verdict
+    response_data['content'] = verdict
     response_data['model_used'] = model_used
-    response_data['sources'] = sources
+    response_data['sources'] = sources if mode == 'verify' else []
     response_data['media_type'] = media_type
 
     return Response(response_data, status=status.HTTP_200_OK)
@@ -1004,3 +1194,172 @@ def verification_history(request):
     except Exception as e:
         logger.warning(f"Error fetching verification history: {e}")
         return Response([])
+
+
+
+# ==============================================================================
+# ROBOFLOW MEDIA ANALYSIS ENDPOINT (IMAGE & VIDEO)
+# ==============================================================================
+
+ALLOWED_IMAGE_TYPES = {'image/jpeg', 'image/png', 'image/webp', 'image/gif'}
+ALLOWED_IMAGE_EXTS = {'.jpg', '.jpeg', '.png', '.webp', '.gif'}
+MAX_IMAGE_SIZE_MB = 10
+
+ALLOWED_VIDEO_TYPES = {
+    'video/mp4', 'video/quicktime', 'video/x-msvideo',
+    'video/webm', 'video/x-matroska', 'video/avi', 'video/mkv'
+}
+ALLOWED_VIDEO_EXTS = {'.mp4', '.mov', '.avi', '.webm', '.mkv'}
+MAX_VIDEO_SIZE_MB = 100
+
+
+@api_view(['POST'])
+def analyze_image(request):
+    """
+    POST /api/analyze/
+    Accepts multipart file upload of an image or video, runs Roboflow models,
+    and returns analysis results.
+
+    Body: multipart/form-data with field 'image', 'video', or 'file'.
+    - If image: returns {"detection": ..., "classification": ..., "safe": ..., "flags": ...}
+    - If video: samples 1 frame/s, runs parallel checks, and returns:
+      {"safe": bool, "flags": [...], "flagged_frames": [{"time", "flags", "detections", "nsfw"}], "frames_checked": int}
+    """
+    import tempfile
+    from .roboflow_service import check_image
+    from .video_service import process_video
+
+    uploaded = (
+        request.FILES.get('image')
+        or request.FILES.get('video')
+        or request.FILES.get('file')
+    )
+    if not uploaded:
+        return Response(
+            {'error': 'A file is required. Upload an image or video as "image", "video", or "file".'},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    filename = (uploaded.name or '').lower()
+    content_type = (uploaded.content_type or '').lower()
+    _, ext = os.path.splitext(filename)
+    if not ext:
+        ext = mimetypes.guess_extension(content_type) or ''
+
+    is_image = content_type in ALLOWED_IMAGE_TYPES or ext in ALLOWED_IMAGE_EXTS
+    is_video = content_type in ALLOWED_VIDEO_TYPES or ext in ALLOWED_VIDEO_EXTS
+
+    if not is_image and not is_video:
+        return Response(
+            {
+                'error': f'Unsupported file type "{content_type or ext}". '
+                         f'Supported images: JPEG, PNG, WEBP, GIF. '
+                         f'Supported videos: MP4, MOV, AVI, WEBM, MKV.'
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    # ==========================
+    # 1. PROCESS VIDEO UPLOAD
+    # ==========================
+    if is_video:
+        max_bytes = MAX_VIDEO_SIZE_MB * 1024 * 1024
+        if uploaded.size and uploaded.size > max_bytes:
+            return Response(
+                {
+                    'error': f'Video file too large ({uploaded.size / 1024 / 1024:.1f} MB). '
+                             f'Max allowed: {MAX_VIDEO_SIZE_MB} MB.'
+                },
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+
+        video_ext = ext if ext in ALLOWED_VIDEO_EXTS else '.mp4'
+        tmp_path = None
+        try:
+            with tempfile.NamedTemporaryFile(delete=False, suffix=video_ext) as tmp:
+                for chunk in uploaded.chunks():
+                    tmp.write(chunk)
+                tmp_path = tmp.name
+
+            # Process video using video_service
+            video_result = process_video(tmp_path)
+            video_result['media_type'] = 'video'
+            return Response(video_result, status=status.HTTP_200_OK)
+
+        except ValueError as val_err:
+            logger.warning(f"Video validation/decode error: {val_err}")
+            return Response(
+                {'error': str(val_err)},
+                status=status.HTTP_400_BAD_REQUEST,
+            )
+        except Exception as vid_err:
+            logger.error(f"Unexpected error analyzing video: {vid_err}")
+            return Response(
+                {'error': f'Video analysis failed: {str(vid_err)}'},
+                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            )
+        finally:
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+
+    # ==========================
+    # 2. PROCESS IMAGE UPLOAD
+    # ==========================
+    max_bytes = MAX_IMAGE_SIZE_MB * 1024 * 1024
+    if uploaded.size and uploaded.size > max_bytes:
+        return Response(
+            {
+                'error': f'Image file too large ({uploaded.size / 1024 / 1024:.1f} MB). '
+                         f'Max allowed: {MAX_IMAGE_SIZE_MB} MB.'
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
+    img_ext = ext if ext in ALLOWED_IMAGE_EXTS else '.jpg'
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=img_ext) as tmp:
+            for chunk in uploaded.chunks():
+                tmp.write(chunk)
+            tmp_path = tmp.name
+
+        analysis = check_image(tmp_path)
+        analysis['media_type'] = 'image'
+
+        # Maintain backwards compatibility with detection & classification keys
+        response_data = {
+            'media_type': 'image',
+            'detection': analysis.get('detection'),
+            'classification': analysis.get('classification'),
+            'safe': analysis.get('safe', True),
+            'flags': analysis.get('flags', []),
+            'nsfw': analysis.get('nsfw', False),
+            'detections': analysis.get('detections', []),
+        }
+
+        # Check for Roboflow errors
+        errors = {}
+        if isinstance(analysis.get('detection'), dict) and analysis['detection'].get('error'):
+            errors['detection'] = analysis['detection']['error']
+        if isinstance(analysis.get('classification'), dict) and analysis['classification'].get('error'):
+            errors['classification'] = analysis['classification']['error']
+        if errors:
+            response_data['errors'] = errors
+
+        return Response(response_data, status=status.HTTP_200_OK)
+
+    except Exception as img_err:
+        logger.error(f"Image analysis error: {img_err}")
+        return Response(
+            {'error': f'Image analysis failed: {str(img_err)}'},
+            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
+        )
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass

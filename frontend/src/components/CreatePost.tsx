@@ -49,19 +49,21 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
     setVideoFile(file);
     if (file) {
       setVideoPreview(URL.createObjectURL(file));
+      setPostType("reel");
       setImageFile(null);
       setImagePreview(null);
-      setPostType("reel");
     } else {
       setVideoPreview(null);
+      setPostType("post");
     }
   };
 
   const removeMedia = () => {
     setImageFile(null);
-    setImagePreview(null);
     setVideoFile(null);
+    setImagePreview(null);
     setVideoPreview(null);
+    setPostType("post");
     if (imageInputRef.current) imageInputRef.current.value = "";
     if (videoInputRef.current) videoInputRef.current.value = "";
   };
@@ -98,11 +100,12 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
   };
 
   return (
-    <div className="p-4 border-b border-white/10 bg-slate-950/40">
+    <div className="p-4 border-b border-border bg-surface transition-colors duration-150 font-body">
       <form onSubmit={handleSubmit} className="flex flex-col gap-3">
         <div className="flex gap-3">
-          <div className="w-10 h-10 rounded-full bg-slate-800 shrink-0 overflow-hidden flex items-center justify-center font-bold text-white text-sm">
+          <div className="w-10 h-10 rounded-full bg-accent/15 border border-border shrink-0 overflow-hidden flex items-center justify-center font-bold text-accent text-sm">
             {user?.profile_picture ? (
+              // eslint-disable-next-line @next/next/no-img-element
               <img src={user.profile_picture} alt={user.username} className="w-full h-full object-cover" />
             ) : (
               user?.username.slice(0, 2).toUpperCase()
@@ -114,19 +117,21 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
               value={caption}
               onChange={(e) => setCaption(e.target.value)}
               onFocus={() => setIsFocused(true)}
-              placeholder="What's happening? Share thoughts or #hashtags..."
+              placeholder="What's emerging in your research? Share claim or #FactCheck..."
               rows={isFocused || caption || imagePreview || videoPreview ? 3 : 2}
-              className="w-full bg-transparent text-slate-100 placeholder:text-slate-500 resize-none outline-none text-base transition-all"
+              className="w-full bg-transparent text-text placeholder:text-text-muted resize-none outline-none text-[16px] transition-colors"
             />
 
             {/* Media Preview */}
             {imagePreview && (
-              <div className="relative rounded-2xl overflow-hidden border border-white/10 max-h-72 bg-slate-900 flex items-center justify-center mb-2">
+              <div className="relative rounded-2xl overflow-hidden border border-border max-h-72 bg-bg flex items-center justify-center mb-2">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={imagePreview} alt="Preview" className="w-full h-auto max-h-72 object-contain" />
                 <button
                   type="button"
                   onClick={removeMedia}
-                  className="absolute top-2 right-2 p-1.5 rounded-full bg-black/70 text-white hover:bg-black transition"
+                  aria-label="Remove image"
+                  className="absolute top-2 right-2 p-1.5 rounded-full bg-bg/80 text-text hover:bg-bg transition-colors"
                 >
                   <XIcon className="w-4 h-4" />
                 </button>
@@ -134,24 +139,25 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
             )}
 
             {videoPreview && (
-              <div className="relative rounded-2xl overflow-hidden border border-white/10 max-h-72 bg-slate-900 flex items-center justify-center mb-2">
+              <div className="relative rounded-2xl overflow-hidden border border-border max-h-72 bg-bg flex items-center justify-center mb-2">
                 <video src={videoPreview} controls className="w-full max-h-72 object-contain" />
                 <button
                   type="button"
                   onClick={removeMedia}
-                  className="absolute top-2 right-2 p-1.5 rounded-full bg-black/70 text-white hover:bg-black transition"
+                  aria-label="Remove video"
+                  className="absolute top-2 right-2 p-1.5 rounded-full bg-bg/80 text-text hover:bg-bg transition-colors"
                 >
                   <XIcon className="w-4 h-4" />
                 </button>
               </div>
             )}
 
-            {error && <p className="text-xs text-red-400 bg-red-500/10 p-2 rounded-xl">{error}</p>}
+            {error && <p className="text-xs text-like bg-like/10 p-2 rounded-xl font-medium">{error}</p>}
           </div>
         </div>
 
         {/* Toolbar */}
-        <div className="flex items-center justify-between pl-13 pt-2 border-t border-white/5">
+        <div className="flex items-center justify-between pl-13 pt-2 border-t border-border/60">
           <div className="flex items-center gap-1">
             <input
               type="file"
@@ -163,7 +169,7 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
             <button
               type="button"
               onClick={() => imageInputRef.current?.click()}
-              className="p-2 rounded-xl text-cyan-400 hover:bg-cyan-500/10 transition"
+              className="p-2 rounded-xl text-accent hover:bg-accent/10 transition-colors cursor-pointer"
               title="Add image"
             >
               <ImageIcon className="w-5 h-5" />
@@ -179,7 +185,7 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
             <button
               type="button"
               onClick={() => videoInputRef.current?.click()}
-              className="p-2 rounded-xl text-purple-400 hover:bg-purple-500/10 transition"
+              className="p-2 rounded-xl text-accent hover:bg-accent/10 transition-colors cursor-pointer"
               title="Add video / Reel"
             >
               <VideoIcon className="w-5 h-5" />
@@ -188,14 +194,14 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
             <button
               type="button"
               onClick={() => setCaption((prev) => prev + " #FactCheck ")}
-              className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-white/5 hover:bg-white/10 text-slate-300 rounded-lg transition ml-1"
+              className="flex items-center gap-1 px-2.5 py-1 text-xs font-semibold bg-surface-hover hover:bg-accent/15 text-text-muted hover:text-accent rounded-lg transition-colors ml-1 cursor-pointer"
             >
-              <SparklesIcon className="w-3.5 h-3.5 text-cyan-400" />
+              <SparklesIcon className="w-3.5 h-3.5 text-accent" />
               <span>#FactCheck</span>
             </button>
 
             {videoPreview && (
-              <span className="text-[11px] px-2 py-0.5 font-bold uppercase bg-purple-500/20 text-purple-300 rounded-full border border-purple-500/30 flex items-center gap-1">
+              <span className="text-[11px] px-2 py-0.5 font-bold uppercase bg-accent/10 text-accent rounded-full border border-accent/20 flex items-center gap-1">
                 <ReelsIcon className="w-3 h-3" /> Reel Mode
               </span>
             )}
@@ -204,7 +210,7 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
           <button
             type="submit"
             disabled={loading || (!caption.trim() && !imageFile && !videoFile)}
-            className="px-5 py-2 bg-gradient-to-r from-cyan-500 to-indigo-600 hover:from-cyan-400 hover:to-indigo-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-bold text-sm rounded-xl shadow-md transition active:scale-95"
+            className="px-5 py-2 bg-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-accent font-body font-medium text-sm rounded-xl shadow-xs transition-colors active:scale-95 cursor-pointer min-h-[44px]"
           >
             {loading ? "Posting..." : "Post"}
           </button>

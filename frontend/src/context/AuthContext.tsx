@@ -2,6 +2,7 @@
 
 import React, { createContext, useContext, useEffect, useState, useCallback } from "react";
 import { api, getAccessToken, clearTokens, setTokens } from "@/lib/api";
+import { clientCache } from "@/lib/cache";
 
 export interface UserProfile {
   id: number;
@@ -42,8 +43,13 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
-  const [user, setUser] = useState<UserProfile | null>(null);
-  const [subscription, setSubscription] = useState<SubscriptionInfo | null>(null);
+  const [user, setUser] = useState<UserProfile | null>(() => {
+    // Cache catching: Initial state hydration from client cache if available
+    return clientCache.get<UserProfile>("auth_user");
+  });
+  const [subscription, setSubscription] = useState<SubscriptionInfo | null>(() => {
+    return clientCache.get<SubscriptionInfo>("auth_sub");
+  });
   const [loading, setLoading] = useState(true);
 
   const fetchUserData = useCallback(async () => {
@@ -51,6 +57,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     if (!token) {
       setUser(null);
       setSubscription(null);
+      clientCache.delete("auth_user");
+      clientCache.delete("auth_sub");
       setLoading(false);
       return;
     }
@@ -63,21 +71,32 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
       if (userRes.ok && userRes.data) {
         const subData = subRes.ok ? subRes.data : null;
-        setUser({
+        const fullUser: UserProfile = {
           ...userRes.data,
           is_premium: subData?.is_premium || false,
           prompts_used_this_month: subData?.prompts_used_this_month || 0,
           premium_until: subData?.premium_until || null,
-        });
+        };
+
+        setUser(fullUser);
         setSubscription(subData);
-      } else {
+
+        // Cache catching: save user & subscription state for fast hydration
+        clientCache.set("auth_user", fullUser, 15 * 60 * 1000);
+        if (subData) {
+          clientCache.set("auth_sub", subData, 15 * 60 * 1000);
+        }
+      } else if (userRes.status === 401) {
+        // Only clear authentication if token was definitively rejected and unrefreshable
         clearTokens();
+        clientCache.delete("auth_user");
+        clientCache.delete("auth_sub");
         setUser(null);
         setSubscription(null);
       }
+      // If it's a network error (status 0) or server 500, preserve cached session!
     } catch {
-      setUser(null);
-      setSubscription(null);
+      // Preserve cached session on network exceptions
     } finally {
       setLoading(false);
     }
@@ -95,6 +114,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   const logout = () => {
     clearTokens();
+    clientCache.delete("auth_user");
+    clientCache.delete("auth_sub");
+    clientCache.clear();
     setUser(null);
     setSubscription(null);
     if (typeof window !== 'undefined') {

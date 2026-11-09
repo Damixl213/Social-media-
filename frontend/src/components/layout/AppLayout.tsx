@@ -42,7 +42,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
   };
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex justify-center selection:bg-cyan-500 selection:text-slate-950">
+    <div className="min-h-screen bg-bg text-text flex justify-center selection:bg-accent selection:text-on-accent transition-colors duration-150">
       <div className="w-full max-w-7xl flex flex-col md:flex-row justify-center relative">
         {/* Mobile Navigation */}
         <MobileNavbar
@@ -59,7 +59,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({
         </div>
 
         {/* Main Content Area */}
-        <main className="flex-1 max-w-2xl min-h-screen border-r border-white/10 pb-20 md:pb-10 min-w-0">
+        <main className="flex-1 max-w-2xl min-h-screen border-r border-border pb-20 md:pb-10 min-w-0">
           {children}
         </main>
 

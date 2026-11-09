@@ -47,6 +47,9 @@ class PostSerializer(serializers.ModelSerializer):
             'credibility_score',
             'is_fake_news',
             'ai_review',
+            'min_age',
+            'warning',
+            'moderation',
             'total_likes',
             'total_reposts',
             'is_liked',
@@ -59,7 +62,10 @@ class PostSerializer(serializers.ModelSerializer):
             'user',
             'credibility_score',
             'is_fake_news',
-            'ai_review'
+            'ai_review',
+            'min_age',
+            'warning',
+            'moderation',
         ]
 
     def get_username(self, obj):

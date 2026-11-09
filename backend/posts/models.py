@@ -81,6 +81,18 @@ class Post(models.Model):
         blank=True,
         null=True
     )
+    min_age = models.PositiveSmallIntegerField(
+        default=0
+    )
+    warning = models.CharField(
+        max_length=255,
+        blank=True,
+        default=''
+    )
+    moderation = models.JSONField(
+        default=dict,
+        blank=True
+    )
 
     def total_likes(self):
         return self.likes.count()

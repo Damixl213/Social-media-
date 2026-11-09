@@ -51,7 +51,7 @@ class PostModeration(models.Model):
     post = models.OneToOneField(
         Post,
         on_delete=models.CASCADE,
-        related_name='moderation'
+        related_name='post_moderation'
     )
     
     # Fake news detection

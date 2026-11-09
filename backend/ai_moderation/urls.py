@@ -12,7 +12,8 @@ from .views import (
     verification_history,
     initialize_paystack_payment,
     verify_paystack_payment,
-    paystack_webhook
+    paystack_webhook,
+    analyze_image,
 )
 
 urlpatterns = [
@@ -39,4 +40,7 @@ urlpatterns = [
     path('payment/initialize/', initialize_paystack_payment, name='initialize_payment'),
     path('payment/verify/', verify_paystack_payment, name='verify_payment'),
     path('payment/webhook/', paystack_webhook, name='paystack_webhook'),
+    
+    # Roboflow Image Analysis
+    path('analyze/', analyze_image, name='analyze_image'),
 ]
