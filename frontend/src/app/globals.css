@@ -1,0 +1,185 @@
+@import "tailwindcss";
+
+@theme {
+  --font-heading: var(--font-heading);
+  --font-body: var(--font-body);
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-hover: var(--surface-hover);
+  --color-border: var(--border);
+  --color-border-input: var(--border-input);
+  --color-input: var(--border-input);
+  --color-text: var(--text);
+  --color-text-muted: var(--text-muted);
+  --color-muted: var(--text-muted);
+  --color-accent: var(--accent);
+  --color-accent-hover: var(--accent-hover);
+  --color-on-accent: var(--on-accent);
+  --color-like: var(--like);
+  --color-verified: var(--verified);
+  --color-verified-bg: var(--verified-bg);
+  --color-warning: var(--warning);
+  --color-warning-bg: var(--warning-bg);
+  --color-surface-container: var(--surface-container);
+  --color-surface-container-high: var(--surface-container-high);
+  --color-surface-container-low: var(--surface-container-low);
+}
+
+/* Light theme tokens (default on :root or explicitly set via data-theme="light") */
+:root,
+[data-theme="light"] {
+  --bg: #FFFFFF;
+  --surface: #F5F6F8;
+  --surface-hover: #ECEEF2;
+  --surface-container: #EEF1F6;
+  --surface-container-high: #E2E6EE;
+  --surface-container-low: #F8F9FB;
+  --border: #DDE1E8;           /* decorative: card edges, dividers */
+  --border-input: #8A93A3;     /* ~3:1, for inputs and interactive outlines */
+  --text: #14171F;
+  --text-muted: #5A6272;
+  --accent: #4F5BD5;
+  --accent-hover: #3E49B8;
+  --on-accent: #FFFFFF;        /* text on accent fills */
+  --like: #D6284D;             /* likes, errors, notification badges */
+  --verified: #059669;
+  --verified-bg: #ECFDF5;
+  --warning: #D97706;
+  --warning-bg: #FFFBEB;
+  color-scheme: light;
+}
+
+/* Dark theme tokens (explicitly set via data-theme="dark") */
+[data-theme="dark"] {
+  --bg: #0F1115;
+  --surface: #171A21;
+  --surface-hover: #1F232C;
+  --surface-container: #1E2024;
+  --surface-container-high: #282A2E;
+  --surface-container-low: #14161A;
+  --border: #2A2F3A;
+  --border-input: #5B6372;
+  --text: #F2F4F8;
+  --text-muted: #A3ABBA;
+  --accent: #8B9CFF;
+  --accent-hover: #A5B2FF;
+  --on-accent: #0F1115;
+  --like: #FF6B88;
+  --verified: #4EDEA3;
+  --verified-bg: rgba(78, 222, 163, 0.15);
+  --warning: #FFB95F;
+  --warning-bg: rgba(255, 185, 95, 0.15);
+  color-scheme: dark;
+}
+
+/* Fallback to dark mode when no explicit theme is set and system prefers dark */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #0F1115;
+    --surface: #171A21;
+    --surface-hover: #1F232C;
+    --surface-container: #1E2024;
+    --surface-container-high: #282A2E;
+    --surface-container-low: #14161A;
+    --border: #2A2F3A;
+    --border-input: #5B6372;
+    --text: #F2F4F8;
+    --text-muted: #A3ABBA;
+    --accent: #8B9CFF;
+    --accent-hover: #A5B2FF;
+    --on-accent: #0F1115;
+    --like: #FF6B88;
+    --verified: #4EDEA3;
+    --verified-bg: rgba(78, 222, 163, 0.15);
+    --warning: #FFB95F;
+    --warning-bg: rgba(255, 185, 95, 0.15);
+    color-scheme: dark;
+  }
+}
+
+/* Global typography & base styling */
+body {
+  font-family: var(--font-body), sans-serif;
+  background-color: var(--bg);
+  color: var(--text);
+  overflow-x: hidden;
+  font-feature-settings: "cv02", "cv03", "cv04", "cv11";
+}
+
+h1, h2, h3, h4, .font-heading {
+  font-family: var(--font-heading), sans-serif;
+}
+
+.font-body {
+  font-family: var(--font-body), sans-serif;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Explicit fallback utilities for convenience */
+.text-muted {
+  color: var(--text-muted);
+}
+
+.border-input {
+  border-color: var(--border-input);
+}
+
+/* Smooth theme transitions (respecting prefers-reduced-motion) */
+@media (prefers-reduced-motion: no-preference) {
+  body, header, nav, main, aside, section, article, footer, button, input, textarea, select {
+    transition-property: background-color, border-color, color;
+    transition-duration: 150ms;
+    transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
+  }
+}
+
+/* Custom Sleek Scrollbar matching design system */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: var(--border-input);
+  opacity: 0.3;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: var(--text-muted);
+}
+
+/* Glassmorphism utility helpers using CSS variables */
+.glass-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+}
+
+.glass-header {
+  background: var(--bg);
+  border-bottom: 1px solid var(--border);
+}
+
+/* Animations */
+@keyframes fadeIn {
+  from {
+    opacity: 0;
+    transform: translateY(4px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.animate-fade-in {
+  animation: fadeIn 0.2s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
