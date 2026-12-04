@@ -123,7 +123,8 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
               className="w-full bg-transparent text-text placeholder:text-text-muted resize-none outline-none text-[16px] transition-colors"
             />
             <p className="text-[11px] text-text-muted">
-              Hashtags matching an existing interest name help interested readers find your post.
+              Match reader interests with #ai, #comedy, #gaming, #music, #news, #art, #fitness,
+              #crypto, #science, #lifestyle, #movies, or #food.
             </p>
 
             {/* Media Preview */}

@@ -279,18 +279,7 @@ function FactCheckContent() {
                 type: "distortion",
               },
             ],
-            sources: res.data.sources && res.data.sources.length > 0 ? res.data.sources : [
-              {
-                title: "Science Direct · Scientific Registry",
-                url: "https://sciencedirect.com",
-                snippet: "99% Domain Trust · Indexed Verification",
-              },
-              {
-                title: "Reuters Science Registry",
-                url: "https://reuters.com",
-                snippet: "98% Domain Trust · Open Peer Registry",
-              },
-            ],
+            sources: res.data.sources || [],
           };
 
           clientCache.set(cacheKey, { verdictText: responseText, investigation }, 60 * 60 * 1000);
@@ -761,17 +750,14 @@ function FactCheckContent() {
                   <span className="text-xs font-bold uppercase tracking-wider text-text-muted font-heading">
                     Source Forensic Footprints
                   </span>
-                  <span className="text-[11px] text-verified flex items-center gap-1 font-semibold">
-                    <span>⚖️ Cryptographically Signed</span>
-                  </span>
                 </div>
 
                 <div className="flex flex-col gap-2">
-                  {(activeInvestigation?.sources || [
-                    { title: "Science Direct", snippet: "99% Domain Trust • DOI: 10.1016/j.envpol.2024", url: "https://sciencedirect.com" },
-                    { title: "MIT Technology Review", snippet: "96% Domain Trust • Climate Tech Issue", url: "https://technologyreview.com" },
-                    { title: "Reuters Science", snippet: "94% Domain Trust • Fact Sheet Index", url: "https://reuters.com" },
-                  ]).map((src, i) => (
+                  {(activeInvestigation?.sources || []).length === 0 ? (
+                    <p className="text-xs text-text-muted">
+                      No source references were provided for this fact-check.
+                    </p>
+                  ) : (activeInvestigation?.sources || []).map((src, i) => (
                     <a
                       key={i}
                       href={src.url || "#"}

@@ -168,6 +168,10 @@ export const CreatePostModal: React.FC<CreatePostModalProps> = ({
               autoFocus
             />
           </div>
+          <p className="text-xs text-slate-400">
+            Match reader interests with #ai, #comedy, #gaming, #music, #news, #art, #fitness,
+            #crypto, #science, #lifestyle, #movies, or #food.
+          </p>
 
           {/* Media Preview */}
           {imagePreview && (

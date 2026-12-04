@@ -1,4 +1,3 @@
-import re
 from django.contrib.auth.models import User
 from django.shortcuts import get_object_or_404
 from django.db.models import Q
@@ -16,6 +15,10 @@ from ai_moderation.media_moderation import (
 from .models import Post, Hashtag
 from .serializers import PostSerializer, HashtagSerializer
 from .utils import calculate_feed_score, get_personalized_feed
+from .interest_tags import (
+    extract_hashtags,
+    get_interest_names_for_hashtags,
+)
 from .media_previews import create_restricted_preview
 from users.serializers import UserSearchSerializer
 from users.models import Interest
@@ -129,18 +132,20 @@ def create_post(request):
         post = serializer.save(**post_fields)
 
         caption = post.caption or ''
-        hashtags = re.findall(r"#(\w+)", caption)
+        hashtags = extract_hashtags(caption)
+        mapped_interest_names = get_interest_names_for_hashtags(hashtags)
 
         for tag_name in hashtags:
             hashtag, _ = Hashtag.objects.get_or_create(
                 name=tag_name.lower()
             )
             post.hashtags.add(hashtag)
-            # A hashtag matching an existing Interest name assigns that
-            # interest to the post (for example, #climate matches "Climate").
-            interest = Interest.objects.filter(name__iexact=tag_name).first()
-            if interest:
-                post.interests.add(interest)
+        if hashtags:
+            interest_filter = Q(name__in=mapped_interest_names)
+            for tag_name in hashtags:
+                # Preserve support for existing custom interests without aliases.
+                interest_filter |= Q(name__iexact=tag_name)
+            post.interests.add(*Interest.objects.filter(interest_filter).distinct())
 
         return Response(
             PostSerializer(post, context={'request': request}).data,

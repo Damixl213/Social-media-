@@ -1,16 +1,18 @@
-from io import BytesIO
+from io import BytesIO, StringIO
 from datetime import date
 import tempfile
 from unittest.mock import MagicMock, patch
 
 from django.contrib.auth.models import User
 from django.core.files.uploadedfile import SimpleUploadedFile
+from django.core.management import call_command
 from django.test import RequestFactory, SimpleTestCase, TestCase, override_settings
 import numpy as np
 from PIL import Image
 from rest_framework.test import APIClient
 
 from .media_previews import create_restricted_preview
+from .interest_tags import HASHTAG_TO_INTEREST
 from .models import Hashtag, Post
 from .serializers import PostSerializer
 from users.models import Interest
@@ -272,26 +274,84 @@ class PersonalizedFeedTests(TestCase):
         return [post["id"] for post in response.data["results"]]
 
     def test_interests_change_the_order_of_personalized_posts(self):
-        climate = Interest.objects.create(name="Climate")
-        astronomy = Interest.objects.create(name="Astronomy")
-        climate_reader = self.viewer
-        astronomy_reader = User.objects.create_user(username="astronomy-reader")
-        climate_reader.profile.interests.add(climate)
-        astronomy_reader.profile.interests.add(astronomy)
+        def register_with_interest(username, interest_name):
+            client = APIClient()
+            response = client.post(
+                "/api/users/register/",
+                {
+                    "username": username,
+                    "email": f"{username}@example.com",
+                    "password": "strong-password-123",
+                    "password2": "strong-password-123",
+                    "interests": [interest_name],
+                },
+                format="json",
+            )
+            self.assertEqual(response.status_code, 201, response.data)
+            client.credentials(
+                HTTP_AUTHORIZATION=f"Bearer {response.data['access']}"
+            )
+            return client, User.objects.get(username=username)
 
-        climate_post = Post.objects.create(user=User.objects.create_user(username="climate-author"))
-        climate_post.interests.add(climate)
-        astronomy_post = Post.objects.create(user=User.objects.create_user(username="astronomy-author"))
-        astronomy_post.interests.add(astronomy)
+        ai_client, ai_reader = register_with_interest("ai-reader", "🤖 AI & Tech")
+        science_client, science_reader = register_with_interest(
+            "science-reader",
+            "🔬 Science & Nature",
+        )
+        self.assertTrue(ai_reader.profile.interests.filter(name="🤖 AI & Tech").exists())
+        self.assertTrue(
+            science_reader.profile.interests.filter(name="🔬 Science & Nature").exists()
+        )
 
-        climate_ids = self.get_feed_ids()
-        self.client.force_authenticate(astronomy_reader)
-        astronomy_response = self.client.get("/api/posts/for-you/")
-        astronomy_ids = [post["id"] for post in astronomy_response.data["results"]]
+        ai_post_response = ai_client.post(
+            "/api/posts/create/",
+            {"caption": "A new #ai discovery"},
+            format="multipart",
+        )
+        science_post_response = science_client.post(
+            "/api/posts/create/",
+            {"caption": "A new #science discovery"},
+            format="multipart",
+        )
+        self.assertEqual(ai_post_response.status_code, 201, ai_post_response.data)
+        self.assertEqual(science_post_response.status_code, 201, science_post_response.data)
+        ai_post_id = ai_post_response.data["id"]
+        science_post_id = science_post_response.data["id"]
 
-        self.assertEqual(climate_ids[0], climate_post.id)
-        self.assertEqual(astronomy_ids[0], astronomy_post.id)
-        self.assertNotEqual(climate_ids[0], astronomy_ids[0])
+        self.assertTrue(
+            Post.objects.get(id=ai_post_id).interests.filter(name="🤖 AI & Tech").exists()
+        )
+        self.assertTrue(
+            Post.objects.get(id=science_post_id).interests.filter(
+                name="🔬 Science & Nature"
+            ).exists()
+        )
+
+        ai_feed = ai_client.get("/api/posts/for-you/")
+        science_feed = science_client.get("/api/posts/for-you/")
+
+        self.assertEqual(ai_feed.status_code, 200)
+        self.assertEqual(science_feed.status_code, 200)
+        self.assertEqual(ai_feed.data["results"][0]["id"], ai_post_id)
+        self.assertEqual(science_feed.data["results"][0]["id"], science_post_id)
+
+    def test_hashtag_mapping_covers_every_registration_interest_name(self):
+        registration_interest_names = {
+            "🤖 AI & Tech",
+            "😂 Comedy & Memes",
+            "🎮 Gaming & Esports",
+            "🎵 Music & Audio",
+            "📰 World News",
+            "🎨 Art & Design",
+            "💪 Fitness & Health",
+            "⚡ Crypto & Web3",
+            "🔬 Science & Nature",
+            "✨ Lifestyle & Fashion",
+            "🎬 Movies & Cinema",
+            "🍕 Food & Cooking",
+        }
+
+        self.assertEqual(set(HASHTAG_TO_INTEREST.values()), registration_interest_names)
 
     def test_followed_author_ranks_above_comparable_stranger(self):
         followed_author = User.objects.create_user(username="followed-author")
@@ -359,3 +419,14 @@ class PersonalizedFeedTests(TestCase):
         created_post = Post.objects.get(id=response.data["id"])
         self.assertTrue(created_post.interests.filter(id=interest.id).exists())
         self.assertTrue(Hashtag.objects.filter(name="marinescience").exists())
+
+    def test_management_command_tags_existing_posts_from_mapped_hashtags(self):
+        interest = Interest.objects.create(name="🤖 AI & Tech")
+        author = User.objects.create_user(username="legacy-interest-author")
+        post = Post.objects.create(user=author, caption="Older post tagged #technology")
+        command_output = StringIO()
+
+        call_command("tag_posts_by_interest", stdout=command_output)
+
+        self.assertTrue(post.interests.filter(id=interest.id).exists())
+        self.assertIn("1 existing posts", command_output.getvalue())
