@@ -1,7 +1,7 @@
 """
 Video Moderation & Analysis Service
 -----------------------------------
-Samples video frames at a configurable rate, runs Roboflow check_image
+Samples video frames at a configurable rate, runs Roboflow workflows
 in parallel using a ThreadPoolExecutor, and returns structured moderation
 results with timestamped flagged frames.
 """
@@ -10,7 +10,7 @@ import os
 import cv2
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from .roboflow_service import check_image
+from .roboflow_service import check_image, summarize_inference_error
 
 logger = logging.getLogger(__name__)
 
@@ -133,13 +133,25 @@ def process_video(video_path: str) -> dict:
         timestamp, frame = item
         try:
             res = check_image(frame)
+            inference_errors = [
+                str(res[model_name]["error"])
+                for model_name in ("detection", "classification")
+                if isinstance(res.get(model_name), dict)
+                and res[model_name].get("error")
+            ]
+            inference_error = (
+                summarize_inference_error("; ".join(inference_errors))
+                if inference_errors
+                else None
+            )
             return {
                 "time": timestamp,
                 "flags": res.get("flags", []),
                 "detections": res.get("detections", []),
                 "nsfw": res.get("nsfw", False),
                 "safe": res.get("safe", True),
-                "error": None,
+                "classification": res.get("classification", {}),
+                "error": inference_error,
             }
         except Exception as e:
             logger.warning(f"Error checking frame at {timestamp}s: {e}")
@@ -148,8 +160,9 @@ def process_video(video_path: str) -> dict:
                 "flags": [],
                 "detections": [],
                 "nsfw": False,
-                "safe": True,
-                "error": str(e),
+                "safe": False,
+                "classification": {},
+                "error": summarize_inference_error(e),
             }
 
     # Parallel inference using ThreadPoolExecutor with NUM_WORKERS
@@ -163,29 +176,29 @@ def process_video(video_path: str) -> dict:
     # Sort results chronologically
     frame_results.sort(key=lambda r: r["time"])
 
-    # Determine flagged frames
-    # A frame is flagged if it contains flags, detections, nsfw, or is marked unsafe
+    inference_errors = [r["error"] for r in frame_results if r["error"]]
+    if inference_errors:
+        raise RuntimeError(inference_errors[0])
+
+    # Keep detailed results only for frames the classifiers mark sensitive.
     flagged_frames = []
     all_flags = []
 
     for r in frame_results:
-        is_flagged = bool(
-            r["flags"] or r["nsfw"] or r["detections"] or (not r["safe"])
-        )
+        is_flagged = r["nsfw"] or not r["safe"]
         if is_flagged:
             flagged_frames.append({
                 "time": r["time"],
                 "flags": r["flags"],
                 "detections": r["detections"],
                 "nsfw": r["nsfw"],
+                "classification": r["classification"],
             })
             for flag in r["flags"]:
                 if flag not in all_flags:
                     all_flags.append(flag)
 
-    # Video is considered safe if total flagged frames are below the threshold and no explicit NSFW
-    has_nsfw = any(f["nsfw"] for f in flagged_frames)
-    safe = (len(flagged_frames) < MIN_FLAGGED_FRAMES) and (not has_nsfw)
+    safe = len(flagged_frames) < MIN_FLAGGED_FRAMES
 
     return {
         "safe": safe,

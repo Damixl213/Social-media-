@@ -1,69 +1,194 @@
-"""
-Roboflow Inference Service
---------------------------
-Wraps the inference-sdk InferenceHTTPClient to call two hosted Roboflow models:
-  • Object Detection  – [DETECTION_MODEL_ID]
-  • Classification    – [CLASSIFICATION_MODEL_ID]
-
-The ROBOFLOW_API_KEY is read from the environment (backend/.env).
-Supports both local file paths and numpy ndarray image frames.
-"""
+"""Run the configured Roboflow media-safety workflows."""
 
 import os
 import logging
-from typing import Union
+from typing import Any, Iterator, Union
 import numpy as np
-from inference_sdk import InferenceHTTPClient
+from inference_sdk import InferenceConfiguration, InferenceHTTPClient
 
 logger = logging.getLogger(__name__)
 
 # Lazy-initialised singleton client (created on first call)
 _client: InferenceHTTPClient | None = None
 
-DETECTION_MODEL_ID = "[DETECTION_MODEL_ID]"
-CLASSIFICATION_MODEL_ID = "[CLASSIFICATION_MODEL_ID]"
+WORKSPACE_ENV = "ROBOFLOW_WORKSPACE"
+DETECTION_WORKFLOW_ENV = "ROBOFLOW_DETECTION_WORKFLOW_ID"
+CLASSIFICATION_WORKFLOW_ENV = "ROBOFLOW_CLASSIFICATION_WORKFLOW_ID"
+API_URL_ENV = "ROBOFLOW_API_URL"
+DEFAULT_LOCAL_API_URL = "http://localhost:9001"
+
+
+def _get_workflow_settings(workflow_env: str) -> tuple[str, str]:
+    workspace = os.environ.get(WORKSPACE_ENV, "").strip()
+    workflow_id = os.environ.get(workflow_env, "").strip()
+    if not workspace:
+        raise RuntimeError(
+            f"{WORKSPACE_ENV} is not set. Add the Roboflow workspace to backend/.env "
+            "and restart the server."
+        )
+    if not workflow_id:
+        raise RuntimeError(
+            f"{workflow_env} is not set. Add the deployed workflow ID to backend/.env "
+            "and restart the server."
+        )
+    return workspace, workflow_id
 
 
 def _get_client() -> InferenceHTTPClient:
     """Return (and cache) an InferenceHTTPClient configured from env vars."""
     global _client
     if _client is None:
-        api_key = os.environ.get("ROBOFLOW_API_KEY", "")
+        api_key = os.environ.get("ROBOFLOW_API_KEY", "").strip()
         if not api_key:
             raise RuntimeError(
                 "ROBOFLOW_API_KEY is not set. "
                 "Add it to backend/.env and restart the server."
             )
+        api_url = (
+            os.environ.get(API_URL_ENV, DEFAULT_LOCAL_API_URL).strip().rstrip("/")
+            or DEFAULT_LOCAL_API_URL
+        )
         _client = InferenceHTTPClient(
-            api_url="https://serverless.roboflow.com",
+            api_url=api_url,
             api_key=api_key,
+        ).configure(
+            InferenceConfiguration(api_key_transport="header")
         )
     return _client
 
 
-def run_detection(image: Union[str, np.ndarray]) -> dict:
-    """
-    Run the object-detection model on a local file path or numpy frame.
+def _walk_dicts(value: Any) -> Iterator[dict]:
+    if isinstance(value, dict):
+        yield value
+        for nested in value.values():
+            yield from _walk_dicts(nested)
+    elif isinstance(value, list):
+        for nested in value:
+            yield from _walk_dicts(nested)
 
-    Returns the raw Roboflow response dict which typically contains:
-      {"predictions": [{"x", "y", "width", "height", "class", "confidence"}, ...]}
-    """
+
+def _extract_detection_result(result: Any) -> dict:
+    for payload in _walk_dicts(result):
+        predictions = payload.get("predictions")
+        if isinstance(predictions, list) and (
+            not predictions
+            or any(
+                isinstance(item, dict)
+                and ("class" in item or "label" in item)
+                for item in predictions
+            )
+        ):
+            return {"predictions": predictions}
+    raise RuntimeError("The detection workflow returned no prediction output.")
+
+
+def _extract_classification_result(result: Any) -> dict:
+    for payload in _walk_dicts(result):
+        if isinstance(payload.get("top"), str) and payload["top"].strip():
+            return payload
+        predicted_classes = payload.get("predicted_classes")
+        if isinstance(predicted_classes, list) and predicted_classes:
+            return payload
+
+        for label_key in ("class", "label", "predicted_class"):
+            label = payload.get(label_key)
+            if isinstance(label, str) and label.strip():
+                return {
+                    "top": label,
+                    "confidence": payload.get("confidence", 1.0),
+                }
+
+        predictions = payload.get("predictions")
+        if isinstance(predictions, dict) and predictions:
+            if any(key in predictions for key in ("class", "label", "predicted_class")):
+                for label_key in ("class", "label", "predicted_class"):
+                    label = predictions.get(label_key)
+                    if isinstance(label, str) and label.strip():
+                        return {
+                            "top": label,
+                            "confidence": predictions.get("confidence", 1.0),
+                        }
+            if all(
+                isinstance(value, (int, float))
+                or isinstance(value, dict) and "confidence" in value
+                for value in predictions.values()
+            ):
+                return {"predictions": predictions}
+
+        if isinstance(predictions, list):
+            classified = [
+                item for item in predictions
+                if isinstance(item, dict)
+                and isinstance(item.get("class", item.get("label")), str)
+            ]
+            if classified:
+                return {"predictions": classified}
+
+    raise RuntimeError("The classification workflow returned no class output.")
+
+
+def summarize_inference_error(error: object) -> str:
+    message = str(error).lower()
+    api_url = (
+        os.environ.get(API_URL_ENV, DEFAULT_LOCAL_API_URL).strip().lower()
+    )
+    if (
+        api_url.startswith(("http://localhost", "http://127.0.0.1"))
+        and any(
+            detail in message
+            for detail in (
+                "connection refused",
+                "failed to establish a new connection",
+                "max retries exceeded",
+                "connection error",
+                "could not connect",
+            )
+        )
+    ):
+        return (
+            "The local Roboflow Inference Server is not running at "
+            f"{api_url}. Start it with `inference server start`, then retry."
+        )
+    if "402" in message or "payment required" in message or "cannot currently spend credits" in message:
+        return (
+            "Roboflow serverless inference is blocked because this workspace has no "
+            "available credits. Enable billing or raise its credit limit."
+        )
+    if "401" in message or "unauthorized" in message or "api key" in message:
+        return "Roboflow rejected the API key or the key lacks workspace access."
+    if "403" in message or "forbidden" in message:
+        return "Roboflow denied access to the configured workspace or workflow."
+    if "404" in message or "not found" in message or "invalid workflow" in message:
+        return "The configured Roboflow workspace or workflow ID was not found."
+    if "not set" in message:
+        return "Roboflow workspace, workflow IDs, or API key are missing from backend/.env."
+    return "Roboflow inference failed. Check workflow configuration and network access."
+
+
+def run_detection(image: Union[str, np.ndarray]) -> dict:
+    """Run the object-detection workflow on a path or numpy frame."""
     client = _get_client()
-    result = client.infer(image, model_id=DETECTION_MODEL_ID)
-    return result
+    workspace, workflow_id = _get_workflow_settings(DETECTION_WORKFLOW_ENV)
+    result = client.run_workflow(
+        workspace_name=workspace,
+        workflow_id=workflow_id,
+        images={"image": image},
+        use_cache=True,
+    )
+    return _extract_detection_result(result)
 
 
 def run_classification(image: Union[str, np.ndarray]) -> dict:
-    """
-    Run the classification model on a local file path or numpy frame.
-
-    Returns the raw Roboflow response dict which typically contains:
-      {"predicted_classes": [...], "predictions": {"class_name": {"confidence": float}}}
-      or  {"top": "class_name", "confidence": float, ...}
-    """
+    """Run the NSFW classification workflow on a path or numpy frame."""
     client = _get_client()
-    result = client.infer(image, model_id=CLASSIFICATION_MODEL_ID)
-    return result
+    workspace, workflow_id = _get_workflow_settings(CLASSIFICATION_WORKFLOW_ENV)
+    result = client.run_workflow(
+        workspace_name=workspace,
+        workflow_id=workflow_id,
+        images={"image": image},
+        use_cache=True,
+    )
+    return _extract_classification_result(result)
 
 
 def check_image(image: Union[str, np.ndarray]) -> dict:
@@ -147,24 +272,40 @@ def check_image(image: Union[str, np.ndarray]) -> dict:
     unique_flags = list(dict.fromkeys(flags))
 
     # 3. Detect sensitive / NSFW signals
-    nsfw_terms = {"nsfw", "nude", "nudity", "porn", "explicit", "sexual", "sexy", "adult"}
+    nsfw_terms = {
+        "nsfw", "nude", "nudity", "porn", "pornography", "pornographic",
+        "explicit", "sexual", "sexy", "adult", "erotic", "unsafe",
+        "inappropriate", "hentai",
+    }
     violence_terms = {
-        "weapon", "gun", "knife", "blade", "firearm", "violence",
-        "blood", "gore", "assault", "toxic", "dangerous"
+        "weapon", "weapons", "gun", "guns", "pistol", "pistols", "rifle",
+        "rifles", "automatic", "shotgun", "smg", "sniper", "knife", "knives",
+        "blade", "blades", "firearm", "firearms", "sword", "swords", "dagger",
+        "daggers", "explosive", "explosives", "grenade", "grenades", "bomb",
+        "bombs", "ammunition", "ammo", "fire", "fires", "flame", "flames",
+        "smoke", "smoking", "cigarette", "cigarettes", "arson", "molotov", "substance",
+        "substances", "drug", "drugs", "narcotic", "narcotics", "syringe",
+        "syringes", "pill", "pills", "cocaine", "heroin", "marijuana",
+        "cannabis", "weed", "meth", "methamphetamine", "fentanyl", "opioid",
+        "opioids", "ecstasy", "mdma", "crack",
     }
 
-    is_nsfw = any(
-        any(term in f.lower() for term in nsfw_terms)
-        for f in unique_flags
-    )
+    def contains_label_term(label: str, terms: set[str]) -> bool:
+        words = set(label.lower().replace("-", " ").replace("_", " ").split())
+        if words & {"not", "no", "non", "without"}:
+            return False
+        return bool(words & terms)
 
+    is_nsfw = any(contains_label_term(flag, nsfw_terms) for flag in unique_flags)
     is_sensitive = is_nsfw or any(
-        any(term in f.lower() for term in violence_terms)
-        for f in unique_flags
+        contains_label_term(flag, violence_terms) for flag in unique_flags
+    )
+    inference_failed = any(
+        isinstance(result, dict) and result.get("error")
+        for result in (detection_result, classification_result)
     )
 
-    # A frame is deemed safe if no sensitive flags or explicitly flagged content was found
-    safe = not is_sensitive
+    safe = not is_sensitive and not inference_failed
 
     return {
         "safe": safe,

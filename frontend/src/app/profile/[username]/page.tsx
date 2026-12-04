@@ -6,7 +6,7 @@ import Link from "next/link";
 import { AppLayout } from "@/components/layout/AppLayout";
 import PostCard, { PostType } from "@/components/PostCard";
 import { api, postForm } from "@/lib/api";
-import { clientCache } from "@/lib/cache";
+
 import { useAuth } from "@/context/AuthContext";
 import { useTheme } from "@/context/ThemeContext";
 import { ThemeToggle } from "@/components/ui/ThemeToggle";
@@ -73,26 +73,12 @@ export default function ProfilePage() {
   useEffect(() => {
     if (!username) return;
 
-    const cacheKey = `profile_${username}`;
-    const cached = clientCache.get<ProfileDetail>(cacheKey);
-    if (cached) {
-      setProfile(cached);
-      setIsFollowing(cached.is_following);
-      setFollowersCount(cached.followers_count);
-      setIsPrivate(!!cached.is_private);
-      setEditBio(cached.bio || "");
-      setEditFirstName(cached.first_name || "");
-      setEditLastName(cached.last_name || "");
-      setLoading(false);
-    } else {
-      setLoading(true);
-    }
+    setLoading(true);
 
     api.get<ProfileDetail>(`/users/profile/${username}/`).then((res) => {
       setLoading(false);
       if (res.ok && res.data) {
         setProfile(res.data);
-        clientCache.set(cacheKey, res.data, 3 * 60 * 1000);
         setIsFollowing(res.data.is_following);
         setFollowersCount(res.data.followers_count);
         setIsPrivate(!!res.data.is_private);

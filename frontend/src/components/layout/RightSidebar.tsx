@@ -322,7 +322,6 @@ export const RightSidebar: React.FC = () => {
         <Link href="/dashboard" className="hover:underline">Terms</Link>
         <Link href="/dashboard" className="hover:underline">Privacy</Link>
         <Link href="/fact-check" className="hover:underline">AI Guidelines</Link>
-        <Link href="/design-system" className="hover:underline text-accent">Design System</Link>
       </footer>
     </aside>
   );

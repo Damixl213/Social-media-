@@ -9,8 +9,13 @@ from rest_framework import status
 from rest_framework.pagination import PageNumberPagination
 from rest_framework.permissions import IsAuthenticated, AllowAny
 
+from ai_moderation.media_moderation import (
+    MediaModerationUnavailable,
+    moderate_uploaded_media,
+)
 from .models import Post, Hashtag
 from .serializers import PostSerializer, HashtagSerializer
+from .media_previews import create_restricted_preview
 from users.serializers import UserSearchSerializer
 
 
@@ -60,9 +65,66 @@ def create_post(request):
     )
 
     if serializer.is_valid():
-        post = serializer.save(
-            user=request.user
-        )
+        media_checks = []
+        min_age = 0
+        warnings = []
+
+        # The configured Roboflow model is image-only. Videos are not sent
+        # through image inference or assigned image-moderation restrictions.
+        for field_name, media_type in (("image", "image"),):
+            uploaded = request.FILES.get(field_name)
+            if not uploaded:
+                continue
+
+            try:
+                _, policy = moderate_uploaded_media(uploaded, media_type)
+            except ValueError as media_error:
+                return Response(
+                    {"error": str(media_error)},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+            except MediaModerationUnavailable as media_error:
+                return Response(
+                    {"error": str(media_error)},
+                    status=status.HTTP_503_SERVICE_UNAVAILABLE,
+                )
+
+            if not policy["allowed"]:
+                return Response(
+                    {"error": policy["block_reason"]},
+                    status=status.HTTP_400_BAD_REQUEST,
+                )
+
+            min_age = max(min_age, policy["min_age"])
+            if policy["warning"]:
+                warnings.append((policy["min_age"], policy["warning"]))
+            media_checks.append(policy["moderation_data"])
+
+        post_fields = {
+            "user": request.user,
+            "min_age": min_age,
+            "warning": max(warnings, key=lambda item: item[0])[1] if warnings else "",
+            "moderation": {"media_checks": media_checks} if media_checks else {},
+        }
+        if min_age > 0:
+            for media_field, media_type, preview_field in (
+                ("image", "image", "restricted_image_preview"),
+                ("video", "video", "restricted_video_preview"),
+            ):
+                uploaded = request.FILES.get(media_field)
+                if uploaded:
+                    try:
+                        post_fields[preview_field] = create_restricted_preview(
+                            uploaded,
+                            media_type,
+                        )
+                    except ValueError as preview_error:
+                        return Response(
+                            {"error": str(preview_error)},
+                            status=status.HTTP_400_BAD_REQUEST,
+                        )
+
+        post = serializer.save(**post_fields)
 
         caption = post.caption or ''
         hashtags = re.findall(r"#(\w+)", caption)
@@ -182,7 +244,12 @@ def repost_post(request, post_id):
         caption=caption,
         image=original_post.image,
         video=original_post.video,
+        restricted_image_preview=original_post.restricted_image_preview,
+        restricted_video_preview=original_post.restricted_video_preview,
         post_type=original_post.post_type,
+        min_age=original_post.min_age,
+        warning=original_post.warning,
+        moderation=original_post.moderation,
         repost_of=original_post
     )
 

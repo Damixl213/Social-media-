@@ -4,7 +4,6 @@ import React, { useEffect, useState, useCallback } from "react";
 import PostCard, { PostType } from "./PostCard";
 import CreatePost from "./CreatePost";
 import { api } from "@/lib/api";
-import { clientCache } from "@/lib/cache";
 import { useAuth } from "@/context/AuthContext";
 import {
   SparklesIcon,
@@ -20,16 +19,8 @@ export default function Feed() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
-  const cacheKey = `feed_${activeTab}_${isLoggedIn ? "auth" : "anon"}`;
-
   const loadFeed = useCallback(async (isSilent = false) => {
-    // Check client-side cache first ("cache catching" for instant load)
-    const cached = clientCache.get<PostType[]>(cacheKey);
-    if (cached && cached.length > 0) {
-      setPosts(cached);
-      setLoading(false);
-      isSilent = true;
-    } else if (!isSilent) {
+    if (!isSilent) {
       setLoading(true);
     }
     setError("");
@@ -51,7 +42,6 @@ export default function Feed() {
           items = (res.data as any).results;
         }
         setPosts(items);
-        clientCache.set(cacheKey, items, 3 * 60 * 1000); // 3-minute freshness
       } else {
         // Fallback to /posts/
         const fallbackRes = await api.get<any>("/posts/");
@@ -60,25 +50,21 @@ export default function Feed() {
             ? fallbackRes.data
             : (fallbackRes.data as any).results || [];
           setPosts(items);
-          clientCache.set(cacheKey, items, 3 * 60 * 1000);
-        } else if (!cached) {
-          setError(res.error || "Could not load feed.");
+        } else {
+          setError(fallbackRes.error || res.error || "Could not load feed.");
         }
       }
     } catch {
-      if (!cached) {
-        setError("Failed to connect to feed server.");
-      }
+      setError("Failed to connect to feed server.");
     } finally {
       setLoading(false);
     }
-  }, [activeTab, isLoggedIn, cacheKey]);
+  }, [activeTab, isLoggedIn]);
 
   useEffect(() => {
     loadFeed();
 
     const handleCustomPostCreated = () => {
-      clientCache.invalidateByPrefix("feed_");
       loadFeed();
     };
 

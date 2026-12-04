@@ -7,6 +7,7 @@ import {
   ImageIcon,
   VideoIcon,
   SparklesIcon,
+  AlertCircleIcon,
   XIcon,
   ReelsIcon,
 } from "@/components/icons/Icons";
@@ -152,7 +153,15 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
               </div>
             )}
 
-            {error && <p className="text-xs text-like bg-like/10 p-2 rounded-xl font-medium">{error}</p>}
+            {error && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-xl bg-like/10 p-2 text-xs font-medium text-like"
+              >
+                <AlertCircleIcon className="mt-0.5 h-4 w-4 shrink-0" />
+                <p>{error}</p>
+              </div>
+            )}
           </div>
         </div>
 
@@ -212,7 +221,11 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
             disabled={loading || (!caption.trim() && !imageFile && !videoFile)}
             className="px-5 py-2 bg-accent hover:bg-accent-hover disabled:opacity-50 disabled:cursor-not-allowed text-on-accent font-body font-medium text-sm rounded-xl shadow-xs transition-colors active:scale-95 cursor-pointer min-h-[44px]"
           >
-            {loading ? "Posting..." : "Post"}
+            {loading
+              ? imageFile || videoFile
+                ? "Checking safety..."
+                : "Posting..."
+              : "Post"}
           </button>
         </div>
       </form>

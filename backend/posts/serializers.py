@@ -4,6 +4,7 @@ from .models import (
     Post,
     Hashtag
 )
+from users.utils import user_age
 
 
 class HashtagSerializer(serializers.ModelSerializer):
@@ -29,6 +30,10 @@ class PostSerializer(serializers.ModelSerializer):
     is_liked = serializers.SerializerMethodField()
     is_reposted = serializers.SerializerMethodField()
     comments_count = serializers.SerializerMethodField()
+    content_restricted = serializers.SerializerMethodField()
+    age_restriction_message = serializers.SerializerMethodField()
+    restricted_image_preview = serializers.SerializerMethodField()
+    restricted_video_preview = serializers.SerializerMethodField()
 
     class Meta:
 
@@ -50,6 +55,10 @@ class PostSerializer(serializers.ModelSerializer):
             'min_age',
             'warning',
             'moderation',
+            'content_restricted',
+            'age_restriction_message',
+            'restricted_image_preview',
+            'restricted_video_preview',
             'total_likes',
             'total_reposts',
             'is_liked',
@@ -67,6 +76,58 @@ class PostSerializer(serializers.ModelSerializer):
             'warning',
             'moderation',
         ]
+
+    def validate(self, attrs):
+        caption = attrs.get('caption', getattr(self.instance, 'caption', ''))
+        image = attrs.get('image', getattr(self.instance, 'image', None))
+        video = attrs.get('video', getattr(self.instance, 'video', None))
+        if not str(caption or '').strip() and not image and not video:
+            raise serializers.ValidationError(
+                'Add a caption or upload an image or video.'
+            )
+        return attrs
+
+    def to_representation(self, instance):
+        data = super().to_representation(instance)
+        if data['content_restricted']:
+            data['caption'] = ''
+            data['image'] = None
+            data['video'] = None
+            data['hashtags'] = []
+            data['moderation'] = {}
+        return data
+
+    def _is_content_restricted(self, obj):
+        request = self.context.get('request')
+        viewer = request.user if request else None
+        return obj.min_age > 0 and user_age(viewer) < obj.min_age
+
+    def get_content_restricted(self, obj):
+        return self._is_content_restricted(obj)
+
+    def get_age_restriction_message(self, obj):
+        if self._is_content_restricted(obj):
+            return (
+                "You cannot view this content because of your age. "
+                f"You must be {obj.min_age} or older."
+            )
+        return None
+
+    def _get_preview_url(self, obj, field_name):
+        if not self._is_content_restricted(obj):
+            return None
+        preview = getattr(obj, field_name)
+        if not preview:
+            return None
+        url = preview.url
+        request = self.context.get('request')
+        return request.build_absolute_uri(url) if request else url
+
+    def get_restricted_image_preview(self, obj):
+        return self._get_preview_url(obj, 'restricted_image_preview')
+
+    def get_restricted_video_preview(self, obj):
+        return self._get_preview_url(obj, 'restricted_video_preview')
 
     def get_username(self, obj):
         return obj.user.username if obj.user else "Unknown"

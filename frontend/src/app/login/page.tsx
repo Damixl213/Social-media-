@@ -18,7 +18,7 @@ export default function LoginPage() {
 
   const handleLogin = async (e: React.FormEvent<HTMLFormElement>) => {
     e.preventDefault();
-    if (!username.trim() || !password.trim()) {
+    if (!username.trim() || !password) {
       setError("Please enter both username and password.");
       return;
     }
@@ -29,7 +29,7 @@ export default function LoginPage() {
     try {
       const res = await api.post("/token/", {
         username: username.trim(),
-        password: password.trim(),
+        password,
       });
 
       if (res.ok && res.data?.access) {
@@ -65,6 +65,9 @@ export default function LoginPage() {
             <label className="text-xs font-semibold text-slate-400 block mb-1">Username</label>
             <input
               type="text"
+              name="username"
+              autoComplete="username"
+              required
               value={username}
               onChange={(e) => setUsername(e.target.value)}
               className="w-full px-4 py-3 bg-slate-900 border border-white/10 rounded-2xl text-sm text-white placeholder:text-slate-500 outline-none focus:border-cyan-400 transition"
@@ -78,6 +81,9 @@ export default function LoginPage() {
             <div className="relative flex items-center">
               <input
                 type={showPassword ? "text" : "password"}
+                name="password"
+                autoComplete="current-password"
+                required
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 className="w-full pl-4 pr-12 py-3 bg-slate-900 border border-white/10 rounded-2xl text-sm text-white placeholder:text-slate-500 outline-none focus:border-cyan-400 transition"

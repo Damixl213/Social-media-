@@ -19,7 +19,7 @@ class Post(models.Model):
         on_delete=models.CASCADE
     )
 
-    caption = models.TextField()
+    caption = models.TextField(blank=True)
 
     image = models.ImageField(
         upload_to='posts/images/',
@@ -29,6 +29,18 @@ class Post(models.Model):
 
     video = models.FileField(
         upload_to='posts/videos/',
+        blank=True,
+        null=True
+    )
+
+    restricted_image_preview = models.ImageField(
+        upload_to='posts/restricted_previews/images/',
+        blank=True,
+        null=True
+    )
+
+    restricted_video_preview = models.ImageField(
+        upload_to='posts/restricted_previews/videos/',
         blank=True,
         null=True
     )

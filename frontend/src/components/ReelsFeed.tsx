@@ -4,9 +4,9 @@ import React, { useEffect, useState, useRef } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, resolveMediaUrl } from "@/lib/api";
-import { clientCache } from "@/lib/cache";
 import { useAuth } from "@/context/AuthContext";
 import { PostType } from "./PostCard";
+import AgeRestrictionNotice from "@/components/AgeRestrictionNotice";
 import {
   HeartIcon,
   ChatBubbleIcon,
@@ -44,21 +44,12 @@ export default function ReelsFeed() {
 
   useEffect(() => {
     async function loadReels() {
-      const cacheKey = `reels_${feedMode}`;
-      const cached = clientCache.get<PostType[]>(cacheKey);
-      if (cached && cached.length > 0) {
-        setReels(cached);
-        setLoading(false);
-      } else {
-        setLoading(true);
-      }
-
+      setLoading(true);
       const res = await api.get<any>("/posts/reels-feed/");
       setLoading(false);
       if (res.ok && res.data) {
         const items = Array.isArray(res.data) ? res.data : res.data.results || [];
         setReels(items);
-        clientCache.set(cacheKey, items, 3 * 60 * 1000);
       }
     }
     loadReels();
@@ -210,7 +201,11 @@ export default function ReelsFeed() {
 
       {reels.map((reel, idx) => {
         const videoSrc = resolveMediaUrl(reel.video);
-        if (!videoSrc) return null;
+        const isContentRestricted = !!reel.content_restricted;
+        const previewSrc = resolveMediaUrl(
+          reel.restricted_video_preview || reel.restricted_image_preview
+        );
+        if (!isContentRestricted && !videoSrc) return null;
 
         const isWhyExpanded = expandedWhyId === reel.id;
         const credibilityPercent = reel.credibility_score ? Math.round(reel.credibility_score * 100) : 98;
@@ -221,19 +216,32 @@ export default function ReelsFeed() {
             key={reel.id}
             className="relative w-full aspect-[9/16] max-h-[800px] bg-surface rounded-3xl overflow-hidden border border-border shadow-2xl flex flex-col justify-between group"
           >
-            {/* Video Player */}
-            <video
-              ref={(el) => {
-                videoRefs.current[idx] = el;
-              }}
-              src={videoSrc}
-              loop
-              autoPlay={idx === currentIdx}
-              muted={isMuted}
-              playsInline
-              onClick={() => handleTogglePlay(idx)}
-              className="w-full h-full object-cover cursor-pointer"
-            />
+            {isContentRestricted ? (
+              <>
+                {previewSrc && (
+                  // eslint-disable-next-line @next/next/no-img-element
+                  <img
+                    src={previewSrc}
+                    alt="Blurred age-restricted reel preview"
+                    className="absolute inset-0 h-full w-full scale-110 object-cover blur-2xl"
+                  />
+                )}
+                <AgeRestrictionNotice message={reel.age_restriction_message} />
+              </>
+            ) : (
+              <video
+                ref={(el) => {
+                  videoRefs.current[idx] = el;
+                }}
+                src={videoSrc}
+                loop
+                autoPlay={idx === currentIdx}
+                muted={isMuted}
+                playsInline
+                onClick={() => handleTogglePlay(idx)}
+                className="w-full h-full object-cover cursor-pointer"
+              />
+            )}
 
             {/* Gradient Overlays for Readability */}
             <div className="absolute inset-x-0 top-0 h-28 bg-gradient-to-b from-black/70 via-black/30 to-transparent pointer-events-none" />

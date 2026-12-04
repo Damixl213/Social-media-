@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { api, resolveMediaUrl } from "@/lib/api";
 import { useAuth } from "@/context/AuthContext";
+import AgeRestrictionNotice from "@/components/AgeRestrictionNotice";
 import {
   HeartIcon,
   ChatBubbleIcon,
@@ -27,6 +28,10 @@ export interface PostType {
   caption: string;
   image?: string | null;
   video?: string | null;
+  content_restricted?: boolean;
+  age_restriction_message?: string | null;
+  restricted_image_preview?: string | null;
+  restricted_video_preview?: string | null;
   post_type?: "post" | "reel";
   hashtags?: { id: number; name: string }[];
   credibility_score?: number;
@@ -98,8 +103,11 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
   const [showMenu, setShowMenu] = useState(false);
   const [showAiDetails, setShowAiDetails] = useState(false);
   const [toastMessage, setToastMessage] = useState("");
+  const [isDeleted, setIsDeleted] = useState(false);
 
-  const isOwner = user?.id === post.user || user?.is_staff;
+  const isOwner =
+    user?.is_staff === true ||
+    (!!user && String(user.id) === String(post.user));
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -178,9 +186,10 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
     const res = await api.delete(`/posts/delete/${post.id}/`);
     if (res.ok) {
       if (onDeleted) onDeleted(post.id);
+      else setIsDeleted(true);
       showToast("Post deleted.");
     } else {
-      showToast("Failed to delete post.");
+      showToast(res.error || "Failed to delete post.");
     }
   };
 
@@ -316,8 +325,14 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
     }
   };
 
-  const imageUrl = resolveMediaUrl(post.image);
-  const videoUrl = resolveMediaUrl(post.video);
+  const isContentRestricted = !!post.content_restricted;
+  const imageUrl = resolveMediaUrl(
+    isContentRestricted ? post.restricted_image_preview : post.image
+  );
+  const videoPreviewUrl = resolveMediaUrl(post.restricted_video_preview);
+  const videoUrl = isContentRestricted ? null : resolveMediaUrl(post.video);
+
+  if (isDeleted) return null;
 
   // Check if caption contains research or fact-check markers
   const isResearchPost = post.caption.toLowerCase().includes("research") ||
@@ -488,9 +503,11 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
         ) : null}
 
         {/* Caption */}
-        <p className="text-[15px] md:text-[16px] text-text whitespace-pre-wrap leading-relaxed mb-3 font-body">
-          {post.caption}
-        </p>
+        {!isContentRestricted && (
+          <p className="text-[15px] md:text-[16px] text-text whitespace-pre-wrap leading-relaxed mb-3 font-body">
+            {post.caption}
+          </p>
+        )}
 
         {/* Stitch Innovation: Source Citation / Forensic Card for Research Posts */}
         {isResearchPost && (
@@ -529,23 +546,45 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
           </div>
         )}
 
-        {/* Image Attachment */}
-        {imageUrl && (
-          <div className="relative rounded-2xl overflow-hidden border border-border bg-surface-container mb-3 max-h-[480px] flex items-center justify-center">
-            {/* eslint-disable-next-line @next/next/no-img-element */}
-            <img
-              src={imageUrl}
-              alt="Post attachment"
-              className="w-full h-auto max-h-[480px] object-cover"
-            />
+        {isContentRestricted ? (
+          <div className="relative mb-3 flex min-h-[240px] max-h-[480px] aspect-video items-center justify-center overflow-hidden rounded-2xl border border-border bg-surface-container">
+            {imageUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={imageUrl}
+                alt="Blurred age-restricted post preview"
+                className="absolute inset-0 h-full w-full scale-110 object-cover blur-2xl"
+              />
+            )}
+            {videoPreviewUrl && (
+              // eslint-disable-next-line @next/next/no-img-element
+              <img
+                src={videoPreviewUrl}
+                alt="Blurred age-restricted video preview"
+                className="absolute inset-0 h-full w-full scale-110 object-cover blur-2xl"
+              />
+            )}
+            <AgeRestrictionNotice message={post.age_restriction_message} />
           </div>
-        )}
+        ) : (
+          <>
+            {imageUrl && (
+              <div className="relative mb-3 flex max-h-[480px] items-center justify-center overflow-hidden rounded-2xl border border-border bg-surface-container">
+                {/* eslint-disable-next-line @next/next/no-img-element */}
+                <img
+                  src={imageUrl}
+                  alt="Post attachment"
+                  className="h-auto max-h-[480px] w-full object-cover"
+                />
+              </div>
+            )}
 
-        {/* Video Attachment */}
-        {videoUrl && (
-          <div className="relative rounded-2xl overflow-hidden border border-border bg-surface-container mb-3 max-h-[480px] flex items-center justify-center">
-            <video src={videoUrl} controls preload="metadata" className="w-full max-h-[480px] rounded-2xl" />
-          </div>
+            {videoUrl && (
+              <div className="relative mb-3 flex max-h-[480px] items-center justify-center overflow-hidden rounded-2xl border border-border bg-surface-container">
+                <video src={videoUrl} controls preload="metadata" className="w-full max-h-[480px] rounded-2xl" />
+              </div>
+            )}
+          </>
         )}
 
         {/* Action Toolbar: Min 44px touch targets, WCAG AA contrast */}

@@ -4,6 +4,8 @@ import base64
 import mimetypes
 import logging
 import requests
+import tempfile
+import cv2
 from datetime import timedelta
 
 from rest_framework.decorators import api_view, permission_classes
@@ -31,6 +33,64 @@ from .utils import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _extract_video_frames(media_bytes: bytes, max_frames: int = 6) -> list[bytes]:
+    """Extract evenly spaced JPEG frames so Gemini can inspect a video visually."""
+    if not media_bytes:
+        return []
+
+    temp_path = None
+    frames = []
+    try:
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".mp4") as temp_file:
+            temp_file.write(media_bytes)
+            temp_path = temp_file.name
+
+        capture = cv2.VideoCapture(temp_path)
+        if not capture.isOpened():
+            return []
+
+        frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT))
+        fps = float(capture.get(cv2.CAP_PROP_FPS) or 0)
+        if frame_count <= 0:
+            capture.release()
+            return []
+
+        positions = sorted({
+            int(frame_count * fraction)
+            for fraction in (index / max(1, max_frames - 1)
+                             for index in range(max_frames))
+        })
+        positions = [min(position, frame_count - 1) for position in positions]
+
+        for position in positions:
+            capture.set(cv2.CAP_PROP_POS_FRAMES, position)
+            success, frame = capture.read()
+            if not success or frame is None:
+                continue
+
+            height, width = frame.shape[:2]
+            max_width = 1280
+            if width > max_width:
+                scale = max_width / width
+                frame = cv2.resize(frame, (max_width, int(height * scale)))
+
+            success, encoded = cv2.imencode(".jpg", frame, [cv2.IMWRITE_JPEG_QUALITY, 82])
+            if success:
+                frames.append(encoded.tobytes())
+
+        capture.release()
+    except Exception as frame_error:
+        logger.warning(f"Could not extract video frames: {frame_error}")
+    finally:
+        if temp_path and os.path.exists(temp_path):
+            try:
+                os.unlink(temp_path)
+            except OSError:
+                pass
+
+    return frames
 
 
 # ==============================================================================
@@ -173,8 +233,8 @@ def _call_gemini_api(
         return None, None
 
     models_to_try = [
-        "gemini-3.8-flash",
-        "gemini-2.5-flash"
+        "gemini-2.5-flash",
+        "gemini-2.5-flash-lite",
     ]
     
     contents = []
@@ -194,16 +254,35 @@ def _call_gemini_api(
     current_parts = []
     if media_bytes and mime_type:
         try:
-            b64_data = base64.b64encode(media_bytes).decode("utf-8")
-            current_parts.append({
-                "inline_data": {
-                    "mime_type": mime_type,
-                    "data": b64_data
-                }
-            })
-            print(f"DEBUG: Attached multimodal media to Gemini prompt: {mime_type} ({len(media_bytes)} bytes)")
+            if mime_type.startswith("video/"):
+                frames = _extract_video_frames(media_bytes)
+                if not frames:
+                    logger.warning("Gemini video verification could not extract readable frames")
+                    return None, None
+                for index, frame in enumerate(frames):
+                    current_parts.append({
+                        "inline_data": {
+                            "mime_type": "image/jpeg",
+                            "data": base64.b64encode(frame).decode("utf-8"),
+                        }
+                    })
+                print(f"DEBUG: Attached {len(frames)} video key frames to Gemini")
+            else:
+                b64_data = base64.b64encode(media_bytes).decode("utf-8")
+                current_parts.append({
+                    "inline_data": {
+                        "mime_type": mime_type,
+                        "data": b64_data
+                    }
+                })
+                print(f"DEBUG: Attached multimodal media to Gemini prompt: {mime_type} ({len(media_bytes)} bytes)")
         except Exception as media_err:
             logger.warning(f"Error encoding media bytes for Gemini: {media_err}")
+            if mime_type.startswith("video/"):
+                return None, None
+    elif mime_type and mime_type.startswith("video/"):
+        logger.warning("Gemini video verification received no video bytes")
+        return None, None
 
     # Attach text instruction & user prompt
     prompt_text = f"SYSTEM INSTRUCTIONS:\n{system_instruction}\n\nUSER REQUEST & CONTEXT:\n{user_prompt}" if not contents else user_prompt
@@ -229,8 +308,8 @@ def _call_gemini_api(
     
     for model_name in models_to_try:
         try:
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={gemini_key}"
-            resp = requests.post(url, json=payload, headers=headers, timeout=2.5)
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+            resp = requests.post(url, json=payload, headers=headers, timeout=30)
             if resp.status_code == 200:
                 data = resp.json()
                 candidates = data.get("candidates", [])
@@ -240,13 +319,13 @@ def _call_gemini_api(
                         print(f"DEBUG: Gemini successfully generated response with model: {model_name}")
                         return parts_resp[0]["text"].strip(), f"gemini/{model_name}"
             elif resp.status_code in [403, 404]:
-                logger.warning(f"Gemini {model_name} returned status {resp.status_code}. Failing over immediately to Groq.")
-                break
+                logger.warning(
+                    f"Gemini {model_name} returned status {resp.status_code}; trying the next Gemini model."
+                )
             else:
                 logger.warning(f"Gemini {model_name} returned status {resp.status_code}: {resp.text[:200]}")
         except Exception as e:
-            logger.warning(f"Gemini {model_name} request timed out or failed: {e}. Failing over to Groq.")
-            break
+            logger.warning(f"Gemini {model_name} request timed out or failed: {e}; trying the next Gemini model.")
             
     return None, None
 
@@ -494,6 +573,7 @@ def call_litellm_with_fallback(
     # Re-read env dynamically
     gemini_key = os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY") or ""
     groq_key = os.environ.get("GROQ_API_KEY") or ""
+    is_video_verification = mode == "verify" and (mime_type or "").startswith("video/")
 
     # 1. Primary: Direct Google Gemini Multimodal API (supports Video, Audio, Image, and Chat History)
     if gemini_key:
@@ -508,8 +588,8 @@ def call_litellm_with_fallback(
         if verdict:
             return verdict, model
 
-    # 2. Failover: Direct Groq Cloud API (Ultra fast ~300ms)
-    if groq_key:
+    # 2. Text-only providers must not make a visual verdict for a video.
+    if groq_key and not is_video_verification:
         verdict, model = _call_groq_api(
             groq_key, 
             system_instruction, 
@@ -519,11 +599,11 @@ def call_litellm_with_fallback(
         if verdict:
             return verdict, model
 
-    # 3. Try LiteLLM if installed
+    # 3. Try LiteLLM only for text/image verification; never text-only for videos.
     try:
         import litellm
         litellm.telemetry = False
-        if gemini_key:
+        if gemini_key and not is_video_verification:
             try:
                 res = litellm.completion(
                     model="gemini/gemini-2.5-flash",
@@ -543,6 +623,20 @@ def call_litellm_with_fallback(
         pass
 
     # 4. Smart Grounded Tavily Knowledge Synthesis
+    if is_video_verification:
+        citations = "\n".join([
+            f"- [{source.get('title', 'Verified Reference')}]({source.get('url', 'https://lxapp.com')})"
+            for source in (sources or [])[:3]
+        ])
+        explanation = (
+            "**[UNVERIFIED]**\n\n"
+            "The video could not be inspected reliably by the available visual verification provider. "
+            "The text and web-search evidence are not sufficient to confirm or debunk what appears in the video."
+        )
+        if citations:
+            explanation += f"\n\n**Available Reference Links:**\n{citations}"
+        return explanation, "lxapp-video-unverified"
+
     if mode == "ask":
         return _synthesize_grounded_answer(claim, sources or [])
     return _synthesize_grounded_verdict(claim, sources or [])
@@ -832,7 +926,13 @@ def verify_claim(request):
         user_prompt = (
             f"CLAIM / CONTENT TO FACT-CHECK FROM {username.upper()}:\n\"{claim}\"{media_description}\n\n"
             f"GROUNDED WEB CITATION CONTEXT:\n{sources_context_text}\n\n"
-            f"Fact-check this claim thoroughly with a clear verdict label on the first line."
+            + (
+                "The following media has been converted into evenly spaced JPEG key frames from the beginning, middle, "
+                "and end of the video. Inspect the frames for visible evidence and separate frame evidence from claims.\n\n"
+                if media_type == "video"
+                else ""
+            )
+            + "Fact-check this claim thoroughly with a clear verdict label on the first line."
         )
 
     # 7. Fault-Tolerant Multimodal Routing (Gemini Vision+Audio+History -> Groq Fallback -> Smart Synthesis)
@@ -1217,18 +1317,15 @@ MAX_VIDEO_SIZE_MB = 100
 def analyze_image(request):
     """
     POST /api/analyze/
-    Accepts multipart file upload of an image or video, runs Roboflow models,
-    and returns analysis results.
+    Accepts a multipart image upload and runs the configured Roboflow image
+    workflows. Videos are not analyzed because the configured model is image-only.
 
     Body: multipart/form-data with field 'image', 'video', or 'file'.
     - If image: returns {"detection": ..., "classification": ..., "safe": ..., "flags": ...}
-    - If video: samples 1 frame/s, runs parallel checks, and returns:
-      {"safe": bool, "flags": [...], "flagged_frames": [{"time", "flags", "detections", "nsfw"}], "frames_checked": int}
+    - If video: returns a 400 response and no video frames are sent to the model.
     """
     import tempfile
-    from .roboflow_service import check_image
-    from .video_service import process_video
-
+    from .roboflow_service import check_image, summarize_inference_error
     uploaded = (
         request.FILES.get('image')
         or request.FILES.get('video')
@@ -1263,47 +1360,13 @@ def analyze_image(request):
     # 1. PROCESS VIDEO UPLOAD
     # ==========================
     if is_video:
-        max_bytes = MAX_VIDEO_SIZE_MB * 1024 * 1024
-        if uploaded.size and uploaded.size > max_bytes:
-            return Response(
-                {
-                    'error': f'Video file too large ({uploaded.size / 1024 / 1024:.1f} MB). '
-                             f'Max allowed: {MAX_VIDEO_SIZE_MB} MB.'
-                },
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-
-        video_ext = ext if ext in ALLOWED_VIDEO_EXTS else '.mp4'
-        tmp_path = None
-        try:
-            with tempfile.NamedTemporaryFile(delete=False, suffix=video_ext) as tmp:
-                for chunk in uploaded.chunks():
-                    tmp.write(chunk)
-                tmp_path = tmp.name
-
-            # Process video using video_service
-            video_result = process_video(tmp_path)
-            video_result['media_type'] = 'video'
-            return Response(video_result, status=status.HTTP_200_OK)
-
-        except ValueError as val_err:
-            logger.warning(f"Video validation/decode error: {val_err}")
-            return Response(
-                {'error': str(val_err)},
-                status=status.HTTP_400_BAD_REQUEST,
-            )
-        except Exception as vid_err:
-            logger.error(f"Unexpected error analyzing video: {vid_err}")
-            return Response(
-                {'error': f'Video analysis failed: {str(vid_err)}'},
-                status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            )
-        finally:
-            if tmp_path and os.path.exists(tmp_path):
-                try:
-                    os.unlink(tmp_path)
-                except OSError:
-                    pass
+        return Response(
+            {
+                'error': 'Video analysis is not supported. '
+                         'The configured Roboflow model is image-only.'
+            },
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     # ==========================
     # 2. PROCESS IMAGE UPLOAD
@@ -1340,17 +1403,36 @@ def analyze_image(request):
             'detections': analysis.get('detections', []),
         }
 
-        # Check for Roboflow errors
+        # Report inference failures without exposing internal exception details.
         errors = {}
         if isinstance(analysis.get('detection'), dict) and analysis['detection'].get('error'):
             errors['detection'] = analysis['detection']['error']
         if isinstance(analysis.get('classification'), dict) and analysis['classification'].get('error'):
             errors['classification'] = analysis['classification']['error']
         if errors:
-            response_data['errors'] = errors
+            response_data['errors'] = {
+                model_name: summarize_inference_error(error)
+                for model_name, error in errors.items()
+            }
+            response_data['safe'] = False
+            response_data['error'] = summarize_inference_error(
+                '; '.join(str(error) for error in errors.values())
+            )
 
-        return Response(response_data, status=status.HTTP_200_OK)
+        return Response(
+            response_data,
+            status=(
+                status.HTTP_503_SERVICE_UNAVAILABLE
+                if errors
+                else status.HTTP_200_OK
+            ),
+        )
 
+    except ValueError as image_error:
+        return Response(
+            {'error': str(image_error)},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
     except Exception as img_err:
         logger.error(f"Image analysis error: {img_err}")
         return Response(

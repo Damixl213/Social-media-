@@ -1,50 +1,48 @@
 """
 Content Moderation Policy
 -------------------------
-Defines rules, thresholds, and evaluation logic for content moderation before
-saving Posts (images and videos).
-
-Rules:
-  - If NSFW classifier's top class is Explicit or Hentai (confidence >= 0.60):
-      REJECT post (blocked).
-  - If top class is Nudity (confidence >= 0.70):
-      ALLOW post, min_age = 20, no warning.
-  - If detection model finds weapon or substance (confidence >= 0.60):
-      ALLOW post, min_age = 18, warning = "This content contains weapons or substances."
-  - Multiple rules: highest min_age wins; block ALWAYS wins.
-  - Safe / ignored classes: min_age = 0, no warning.
-  - Videos: every sampled frame is evaluated, strictest result applies
-    (1 blocked frame blocks whole video).
+Defines rules, thresholds, and evaluation logic for image-only content
+moderation before saving Posts. Videos intentionally bypass this image model.
 """
 
+import re
 from typing import Dict, List, Any, Tuple
 
 # ==============================================================================
 # POLICY CONSTANTS & THRESHOLDS
 # ==============================================================================
 
-# NSFW Rejection (Block)
-NSFW_BLOCK_CLASSES = {"explicit", "hentai"}
+# Explicit-content rejection
+NSFW_BLOCK_CLASSES = {
+    "explicit", "explicit_content", "hentai", "nsfw", "nsfw_content", "porn",
+    "pornography", "pornographic", "pornographic_content",
+}
 NSFW_BLOCK_CONFIDENCE = 0.60
-BLOCK_REJECTION_MESSAGE = "Content violates safety policies and contains prohibited adult or explicit material."
+BLOCK_REJECTION_MESSAGE = "This type of content cannot be posted."
 
-# Nudity Age Gating
-NUDITY_CLASSES = {"nudity"}
+# Sexual-content age gating
+NUDITY_CLASSES = {"nudity", "nude", "naked", "partial_nudity"}
 NUDITY_CONFIDENCE = 0.70
+SEXUAL_CONTENT_CLASSES = {
+    "sexual", "sexual_content", "sexualized", "erotic", "sexy", "adult",
+    "adult_content",
+}
+AGE_RESTRICTED_MIN_AGE = 18
+AGE_RESTRICTED_WARNING = "This content is restricted to viewers aged 18 and older."
 NUDITY_MIN_AGE = 20
+NUDITY_AGE_RESTRICTED_WARNING = "This content is restricted to viewers aged 20 and older."
 
-# Weapon & Substance Detection
+# Weapons, fire, and substances are allowed but age-restricted.
 WEAPON_SUBSTANCE_CLASSES = {
-    # Weapons
-    "weapon", "gun", "pistol", "rifle", "knife", "blade", "firearm",
-    "sword", "dagger", "explosive", "grenade",
-    # Substances
-    "substance", "drugs", "drug", "narcotics", "syringe", "pills",
-    "cocaine", "heroin", "marijuana", "cannabis", "weed"
+    "weapon", "gun", "pistol", "rifle", "automatic_rifle", "shotgun", "smg",
+    "sniper", "knife", "blade", "firearm", "sword", "dagger", "explosive",
+    "grenade", "bomb", "ammunition", "ammo", "fire", "flame", "smoke",
+    "smoking", "cigarette", "arson", "molotov",
+    "substance", "drugs", "drug", "narcotics", "syringe", "pills", "pill",
+    "cocaine", "heroin", "marijuana", "cannabis", "weed", "meth",
+    "methamphetamine", "fentanyl", "opioid", "ecstasy", "mdma", "crack",
 }
 WEAPON_SUBSTANCE_CONFIDENCE = 0.60
-WEAPON_SUBSTANCE_MIN_AGE = 18
-WEAPON_SUBSTANCE_WARNING = "This content contains weapons or substances."
 
 # Classes that are explicitly ignored and safe
 IGNORED_CLASSES = {
@@ -94,6 +92,14 @@ def _extract_classification_info(classification: Dict[str, Any]) -> Tuple[str, f
     return "", 0.0
 
 
+def _normalize_class_name(class_name: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "_", class_name.strip().lower()).strip("_")
+
+
+def _contains_class_term(class_name: str, terms: set[str]) -> bool:
+    return any(term in class_name for term in terms)
+
+
 def evaluate_frame_policy(check_result: Dict[str, Any]) -> Dict[str, Any]:
     """
     Evaluates policy on a single check_image output dict:
@@ -121,44 +127,82 @@ def evaluate_frame_policy(check_result: Dict[str, Any]) -> Dict[str, Any]:
     warning = None
     matched_rules = []
 
-    # 1. Evaluate NSFW Classification
+    age_restricted = False
+
+    # 1. Evaluate explicit and age-restricted classifications
     cls_data = check_result.get("classification") or {}
     top_class, cls_conf = _extract_classification_info(cls_data)
+    top_class = _normalize_class_name(top_class)
 
-    if top_class in NSFW_BLOCK_CLASSES and cls_conf >= NSFW_BLOCK_CONFIDENCE:
+    if _contains_class_term(top_class, NSFW_BLOCK_CLASSES) and cls_conf >= NSFW_BLOCK_CONFIDENCE:
         blocked = True
         block_reason = BLOCK_REJECTION_MESSAGE
-        matched_rules.append(f"block_nsfw:{top_class}({cls_conf:.2f})")
-    elif top_class in NUDITY_CLASSES and cls_conf >= NUDITY_CONFIDENCE:
-        if NUDITY_MIN_AGE > min_age:
-            min_age = NUDITY_MIN_AGE
+        matched_rules.append(f"block_explicit:{top_class}({cls_conf:.2f})")
+    elif _contains_class_term(top_class, NUDITY_CLASSES) and cls_conf >= NUDITY_CONFIDENCE:
+        age_restricted = True
+        min_age = max(min_age, NUDITY_MIN_AGE)
         matched_rules.append(f"nudity_age_gate:{top_class}({cls_conf:.2f})")
+    elif (
+        _contains_class_term(top_class, SEXUAL_CONTENT_CLASSES)
+        and cls_conf >= WEAPON_SUBSTANCE_CONFIDENCE
+    ):
+        age_restricted = True
+        min_age = max(min_age, AGE_RESTRICTED_MIN_AGE)
+        matched_rules.append(f"sexual_content_age_gate:{top_class}({cls_conf:.2f})")
+    elif (
+        any(term in top_class for term in WEAPON_SUBSTANCE_CLASSES)
+        and cls_conf >= WEAPON_SUBSTANCE_CONFIDENCE
+    ):
+        age_restricted = True
+        min_age = max(min_age, AGE_RESTRICTED_MIN_AGE)
+        matched_rules.append(f"weapon_substance_age_gate:{top_class}({cls_conf:.2f})")
 
-    # 2. Evaluate Object Detection (weapons and substances)
+    # 2. Evaluate object detections
     detections = check_result.get("detections")
     if not isinstance(detections, list):
         det_data = check_result.get("detection") or {}
         detections = det_data.get("predictions", []) if isinstance(det_data, dict) else []
 
-    found_weapon_substance = False
     if isinstance(detections, list):
         for det in detections:
             if not isinstance(det, dict):
                 continue
-            det_class = str(det.get("class", "")).strip().lower()
+            det_class = _normalize_class_name(str(det.get("class", "")))
             det_conf = float(det.get("confidence", 0.0))
 
-            if det_class in IGNORED_CLASSES:
+            if (
+                det_class in IGNORED_CLASSES
+                or det_class.startswith("fortnite_skin_detector")
+            ):
                 continue
 
-            if any(term in det_class for term in WEAPON_SUBSTANCE_CLASSES) and det_conf >= WEAPON_SUBSTANCE_CONFIDENCE:
-                found_weapon_substance = True
-                matched_rules.append(f"weapon_substance:{det_class}({det_conf:.2f})")
+            if _contains_class_term(det_class, NSFW_BLOCK_CLASSES) and det_conf >= NSFW_BLOCK_CONFIDENCE:
+                blocked = True
+                block_reason = BLOCK_REJECTION_MESSAGE
+                matched_rules.append(f"block_explicit:{det_class}({det_conf:.2f})")
+            elif _contains_class_term(det_class, NUDITY_CLASSES) and det_conf >= NUDITY_CONFIDENCE:
+                age_restricted = True
+                min_age = max(min_age, NUDITY_MIN_AGE)
+                matched_rules.append(f"nudity_age_gate:{det_class}({det_conf:.2f})")
+            elif (
+                _contains_class_term(det_class, SEXUAL_CONTENT_CLASSES)
+                and det_conf >= WEAPON_SUBSTANCE_CONFIDENCE
+            ):
+                age_restricted = True
+                min_age = max(min_age, AGE_RESTRICTED_MIN_AGE)
+                matched_rules.append(f"sexual_content_age_gate:{det_class}({det_conf:.2f})")
 
-    if found_weapon_substance:
-        if WEAPON_SUBSTANCE_MIN_AGE > min_age:
-            min_age = WEAPON_SUBSTANCE_MIN_AGE
-        warning = WEAPON_SUBSTANCE_WARNING
+            if any(term in det_class for term in WEAPON_SUBSTANCE_CLASSES) and det_conf >= WEAPON_SUBSTANCE_CONFIDENCE:
+                age_restricted = True
+                min_age = max(min_age, AGE_RESTRICTED_MIN_AGE)
+                matched_rules.append(f"weapon_substance_age_gate:{det_class}({det_conf:.2f})")
+
+    if age_restricted:
+        warning = (
+            NUDITY_AGE_RESTRICTED_WARNING
+            if min_age >= NUDITY_MIN_AGE
+            else AGE_RESTRICTED_WARNING
+        )
 
     return {
         "blocked": blocked,
@@ -171,9 +215,7 @@ def evaluate_frame_policy(check_result: Dict[str, Any]) -> Dict[str, Any]:
 
 def evaluate_media_policy(analysis_result: Dict[str, Any], is_video: bool) -> Dict[str, Any]:
     """
-    Evaluates policy over an entire media analysis result (image or video).
-    For video: analyzes all flagged frames / frame results; one blocked frame blocks the entire video,
-    and the highest min_age and any warnings are accumulated.
+    Evaluates policy for image results. Videos bypass the image-only model.
 
     Returns:
       {
@@ -184,60 +226,30 @@ def evaluate_media_policy(analysis_result: Dict[str, Any], is_video: bool) -> Di
         "moderation_data": dict
       }
     """
-    if not is_video:
-        frame_eval = evaluate_frame_policy(analysis_result)
+    if is_video:
         return {
-            "allowed": not frame_eval["blocked"],
-            "block_reason": frame_eval["block_reason"],
-            "min_age": frame_eval["min_age"],
-            "warning": frame_eval["warning"] or "",
+            "allowed": True,
+            "block_reason": None,
+            "min_age": 0,
+            "warning": "",
             "moderation_data": {
-                "media_type": "image",
-                "rules": frame_eval["matched_rules"],
-                "raw": {
-                    "flags": analysis_result.get("flags", []),
-                    "safe": analysis_result.get("safe", True),
-                }
-            }
+                "media_type": "video",
+                "rules": [],
+                "image_model_applied": False,
+            },
         }
-
-    # Video evaluation
-    flagged_frames = analysis_result.get("flagged_frames", [])
-    overall_blocked = False
-    block_reason = None
-    overall_min_age = 0
-    warnings = set()
-    all_matched_rules = []
-
-    for f in flagged_frames:
-        frame_check = {
-            "detections": f.get("detections", []),
-            "flags": f.get("flags", []),
-            "nsfw": f.get("nsfw", False),
-            "classification": {"top": f["flags"][0], "confidence": 1.0} if f.get("flags") else {},
-            "detection": {"predictions": f.get("detections", [])},
-        }
-        f_eval = evaluate_frame_policy(frame_check)
-        if f_eval["blocked"]:
-            overall_blocked = True
-            block_reason = f_eval["block_reason"]
-        if f_eval["min_age"] > overall_min_age:
-            overall_min_age = f_eval["min_age"]
-        if f_eval["warning"]:
-            warnings.add(f_eval["warning"])
-        all_matched_rules.extend(f_eval["matched_rules"])
-
-    final_warning = "; ".join(warnings) if warnings else ""
-
+    frame_eval = evaluate_frame_policy(analysis_result)
     return {
-        "allowed": not overall_blocked,
-        "block_reason": block_reason,
-        "min_age": overall_min_age,
-        "warning": final_warning,
+        "allowed": not frame_eval["blocked"],
+        "block_reason": frame_eval["block_reason"],
+        "min_age": frame_eval["min_age"],
+        "warning": frame_eval["warning"] or "",
         "moderation_data": {
-            "media_type": "video",
-            "frames_checked": analysis_result.get("frames_checked", 0),
-            "flagged_frames_count": len(flagged_frames),
-            "rules": list(dict.fromkeys(all_matched_rules)),
+            "media_type": "image",
+            "rules": frame_eval["matched_rules"],
+            "raw": {
+                "flags": analysis_result.get("flags", []),
+                "safe": analysis_result.get("safe", True),
+            }
         }
     }

@@ -43,7 +43,6 @@ export const Sidebar: React.FC<SidebarProps> = ({ onOpenCreateModal, unreadNotif
       icon: BellIcon, 
       badge: unreadNotifications > 0 ? unreadNotifications : undefined 
     },
-    { label: "Design System", href: "/design-system", icon: SparklesIcon },
     { label: "Settings", href: "/settings", icon: SettingsIcon },
     { label: "Premium", href: "/dashboard", icon: DiamondIcon },
     { label: "Profile", href: user?.username ? `/profile/${user.username}` : "/profile", icon: UserIcon },
