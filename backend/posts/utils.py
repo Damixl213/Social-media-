@@ -1,10 +1,12 @@
 """
 Utility functions for post ranking and feed algorithms
 """
-from django.db.models import Q, F, Count, Case, When, IntegerField
+from django.db.models import Q, Count, Exists, OuterRef, Prefetch
 from django.utils import timezone
+from django.core.exceptions import ObjectDoesNotExist
 from datetime import timedelta
 from .models import Post
+from users.models import Interest
 
 
 def calculate_engagement_score(post):
@@ -13,11 +15,14 @@ def calculate_engagement_score(post):
     Factors: likes, comments, reposts
     Returns a float score.
     """
-    likes_score = post.likes.count() * 1.0
-    comments_count = post.comment_set.count() * 2.0  # Comments weighted 2x
-    reposts_score = post.reposts.count() * 3.0  # Reposts weighted 3x
-    
-    return likes_score + comments_count + reposts_score
+    likes_count = post._feed_likes_count if hasattr(post, '_feed_likes_count') else post.likes.count()
+    comments_count = post._feed_comments_count if hasattr(post, '_feed_comments_count') else post.comment_set.count()
+    reposts_count = post._feed_reposts_count if hasattr(post, '_feed_reposts_count') else post.reposts.count()
+    likes_score = likes_count * 1.0
+    comments_score = comments_count * 2.0
+    reposts_score = reposts_count * 3.0
+
+    return likes_score + comments_score + reposts_score
 
 
 def calculate_feed_score(post, user, weights=None):
@@ -46,25 +51,40 @@ def calculate_feed_score(post, user, weights=None):
             'engagement_weight': 5,
         }
     
-    total_weight = sum(weights.values())
     score = 0
     
     # 1. Follow score (50%)
-    if hasattr(post.user, 'profile') and post.user.profile.followers.filter(id=user.id).exists():
+    following_user_ids = getattr(user, '_feed_following_user_ids', None)
+    if following_user_ids is not None:
+        is_following = post.user_id in following_user_ids
+    else:
+        try:
+            is_following = post.user.profile.followers.filter(id=user.id).exists()
+        except ObjectDoesNotExist:
+            is_following = False
+    if is_following:
         score += weights['follow_weight']
     
     # 2. Interest score (30%)
-    user_interests = user.profile.interests.all()
-    post_interests = post.interests.all()
-    matching_interests = user_interests.intersection(post_interests).count()
+    user_interest_ids = getattr(user, '_feed_interest_ids', None)
+    if user_interest_ids is None:
+        try:
+            user_interest_ids = set(user.profile.interests.values_list('id', flat=True))
+        except ObjectDoesNotExist:
+            user_interest_ids = set()
+    post_interests = getattr(post, '_feed_interests', None)
+    if post_interests is None:
+        post_interest_ids = set(post.interests.values_list('id', flat=True))
+    else:
+        post_interest_ids = {interest.id for interest in post_interests}
+    matching_interests = len(user_interest_ids.intersection(post_interest_ids))
     
     if matching_interests > 0:
-        interest_score = (matching_interests / max(user_interests.count(), 1)) * weights['interest_weight']
+        interest_score = (matching_interests / max(len(user_interest_ids), 1)) * weights['interest_weight']
         score += interest_score
     
     # 3. Hashtag score (15%)
-    post_hashtags = post.hashtags.all()
-    if post_hashtags.exists():
+    if list(post.hashtags.all()):
         score += weights['hashtag_weight'] * 0.5  # Boost for having hashtags
     
     # 4. Engagement score (5%)
@@ -84,37 +104,66 @@ def calculate_feed_score(post, user, weights=None):
     return score
 
 
-def get_personalized_feed(user, limit=50, days=30):
-    """Get personalized feed for a user combining followed accounts, interests, and discovery"""
+def get_personalized_feed(user, limit=500, days=30):
+    """Return bounded, privacy-filtered candidates for personalized ranking.
+
+    Candidate posts are limited to the last ``days`` days. If fewer than ten
+    match follows, own posts, or interests, recent visible posts backfill the
+    same bounded set.
+    """
     
     time_window = timezone.now() - timedelta(days=days)
     
-    # Get user interests
     try:
-        user_interests = user.profile.interests.all()
-    except:
-        user_interests = []
-        
-    # Get user IDs of people this user is following
-    following_user_ids = list(User.objects.filter(profile__followers=user).values_list('id', flat=True))
-    
-    # Base query for posts in time window
-    base_posts = Post.objects.filter(created_at__gte=time_window)
-    
-    # Priority: Followed users + matching interests + own posts + recent
-    query = Q(user=user)
-    if following_user_ids:
-        query |= Q(user_id__in=following_user_ids)
-    if user_interests and hasattr(user_interests, 'exists') and user_interests.exists():
-        query |= Q(interests__in=user_interests)
-        
-    personalized_posts = base_posts.filter(query).distinct().order_by('-created_at')
-    
-    # If personalized results are fewer than 10, fall back / backfill with general recent posts
-    if personalized_posts.count() < 10:
-        return base_posts.order_by('-created_at')[:limit]
-    
-    return personalized_posts[:limit]
+        user_interest_ids = set(user.profile.interests.values_list('id', flat=True))
+    except ObjectDoesNotExist:
+        user_interest_ids = set()
+    following_user_ids = set(user.following.values_list('user_id', flat=True))
+    user._feed_interest_ids = user_interest_ids
+    user._feed_following_user_ids = following_user_ids
+
+    # Keep the same visibility rule as get_posts for both targeted candidates
+    # and discovery backfill: private accounts are visible to owners/followers.
+    base_posts = Post.objects.filter(
+        created_at__gte=time_window,
+    )
+    base_posts = base_posts.exclude(
+        Q(user__profile__is_private=True)
+        & ~Q(user=user)
+        & ~Q(user__profile__followers=user)
+    ).annotate(
+        _feed_likes_count=Count('likes', distinct=True),
+        _feed_comments_count=Count('comment', distinct=True),
+        _feed_reposts_count=Count('reposts', distinct=True),
+        _feed_is_liked=Exists(
+            Post.likes.through.objects.filter(
+                post_id=OuterRef('pk'),
+                user_id=user.id,
+            )
+        ),
+        _feed_is_reposted=Exists(
+            Post.objects.filter(user=user, repost_of_id=OuterRef('pk'))
+        ),
+    ).select_related(
+        'user', 'user__profile',
+    ).prefetch_related(
+        'hashtags',
+        Prefetch('interests', queryset=Interest.objects.only('id'), to_attr='_feed_interests'),
+    ).order_by('-created_at', '-id').distinct()
+
+    candidate_filter = Q(user=user) | Q(user_id__in=following_user_ids)
+    if user_interest_ids:
+        candidate_filter |= Q(interests__id__in=user_interest_ids)
+    personalized_posts = list(
+        base_posts.filter(candidate_filter).distinct()[:limit]
+    )
+
+    if len(personalized_posts) < 10 and len(personalized_posts) < limit:
+        candidate_ids = {post.id for post in personalized_posts}
+        backfill = base_posts.exclude(id__in=candidate_ids)[:limit - len(personalized_posts)]
+        personalized_posts.extend(backfill)
+
+    return personalized_posts
 
 
 def get_trending_reels(limit=50):

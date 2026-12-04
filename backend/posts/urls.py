@@ -7,6 +7,7 @@ from .views import (
     repost_post,
     delete_post,
     feed_posts,
+    for_you_feed,
     search_posts,
     search_hashtags,
     search_users,
@@ -29,6 +30,7 @@ urlpatterns = [
     
     # Feed
     path('feed/', feed_posts, name='feed_posts'),
+    path('for-you/', for_you_feed, name='for_you_feed'),
     
     # Reels feed
     path('reels-feed/', reels_feed, name='reels_feed'),

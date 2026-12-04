@@ -9,7 +9,6 @@ import {
   SparklesIcon,
   ShieldCheckIcon,
   AlertCircleIcon,
-  TrendingUpIcon,
 } from "@/components/icons/Icons";
 
 export default function Feed() {
@@ -28,31 +27,20 @@ export default function Feed() {
     try {
       let endpoint = "/posts/feed/";
       if (!isLoggedIn || activeTab === "foryou") {
-        endpoint = "/posts/";
+        endpoint = isLoggedIn ? "/posts/for-you/" : "/posts/";
       } else if (activeTab === "following") {
         endpoint = "/posts/feed/";
       }
 
       const res = await api.get<{ results?: PostType[] } | PostType[]>(endpoint);
       if (res.ok && res.data) {
-        let items: PostType[] = [];
-        if (Array.isArray(res.data)) {
-          items = res.data;
-        } else if (res.data && Array.isArray((res.data as any).results)) {
-          items = (res.data as any).results;
-        }
+        const items: PostType[] = Array.isArray(res.data)
+          ? res.data
+          : res.data.results ?? [];
         setPosts(items);
       } else {
-        // Fallback to /posts/
-        const fallbackRes = await api.get<any>("/posts/");
-        if (fallbackRes.ok && fallbackRes.data) {
-          const items = Array.isArray(fallbackRes.data)
-            ? fallbackRes.data
-            : (fallbackRes.data as any).results || [];
-          setPosts(items);
-        } else {
-          setError(fallbackRes.error || res.error || "Could not load feed.");
-        }
+        setPosts([]);
+        setError(res.error || "Could not load feed.");
       }
     } catch {
       setError("Failed to connect to feed server.");
@@ -97,11 +85,6 @@ export default function Feed() {
             <span className="w-1.5 h-1.5 rounded-full bg-verified animate-pulse" />
             <SparklesIcon className="w-3 h-3 text-verified" />
             <span className="text-[11px] font-semibold">Live Neural Feed</span>
-          </div>
-
-          <div className="flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-accent/15 text-accent text-[11px] font-semibold tabular-nums">
-            <ShieldCheckIcon className="w-3 h-3 text-accent" />
-            <span>99.4% AI Trust Index</span>
           </div>
         </div>
 

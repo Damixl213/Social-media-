@@ -23,8 +23,8 @@ class PostSerializer(serializers.ModelSerializer):
         read_only=True
     )
 
-    total_likes = serializers.ReadOnlyField()
-    total_reposts = serializers.ReadOnlyField()
+    total_likes = serializers.SerializerMethodField()
+    total_reposts = serializers.SerializerMethodField()
     username = serializers.SerializerMethodField()
     user_profile_picture = serializers.SerializerMethodField()
     is_liked = serializers.SerializerMethodField()
@@ -144,18 +144,34 @@ class PostSerializer(serializers.ModelSerializer):
         return None
 
     def get_is_liked(self, obj):
+        if hasattr(obj, '_feed_is_liked'):
+            return obj._feed_is_liked
         request = self.context.get('request')
         if request and request.user.is_authenticated:
             return obj.likes.filter(id=request.user.id).exists()
         return False
 
+    def get_total_likes(self, obj):
+        if hasattr(obj, '_feed_likes_count'):
+            return obj._feed_likes_count
+        return obj.total_likes()
+
     def get_is_reposted(self, obj):
+        if hasattr(obj, '_feed_is_reposted'):
+            return obj._feed_is_reposted
         request = self.context.get('request')
         if request and request.user.is_authenticated:
             return Post.objects.filter(user=request.user, repost_of=obj).exists()
         return False
 
+    def get_total_reposts(self, obj):
+        if hasattr(obj, '_feed_reposts_count'):
+            return obj._feed_reposts_count
+        return obj.total_reposts()
+
     def get_comments_count(self, obj):
+        if hasattr(obj, '_feed_comments_count'):
+            return obj._feed_comments_count
         try:
             return obj.comment_set.count()
         except:

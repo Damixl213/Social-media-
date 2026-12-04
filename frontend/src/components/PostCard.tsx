@@ -11,7 +11,6 @@ import {
   ChatBubbleIcon,
   RepostIcon,
   ShareIcon,
-  ShieldCheckIcon,
   AlertCircleIcon,
   SparklesIcon,
   TrashIcon,
@@ -334,13 +333,6 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
 
   if (isDeleted) return null;
 
-  // Check if caption contains research or fact-check markers
-  const isResearchPost = post.caption.toLowerCase().includes("research") ||
-    post.caption.toLowerCase().includes("doi:") ||
-    post.caption.toLowerCase().includes("study") ||
-    post.caption.includes("#FactCheck") ||
-    (post.credibility_score !== undefined && post.credibility_score >= 0.7);
-
   return (
     <article
       aria-label={`Post by ${post.username || `User ${post.user}`}`}
@@ -495,11 +487,6 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
               )}
             </div>
           </div>
-        ) : isResearchPost ? (
-          <div className="mb-2.5 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-verified/15 text-verified self-start border border-verified/20">
-            <span className="w-1.5 h-1.5 rounded-full bg-verified animate-pulse" />
-            <span className="text-xs font-semibold">99.4% AI Consensus Verified</span>
-          </div>
         ) : null}
 
         {/* Caption */}
@@ -507,28 +494,6 @@ export default function PostCard({ post, onDeleted, onUpdated }: PostCardProps) 
           <p className="text-[15px] md:text-[16px] text-text whitespace-pre-wrap leading-relaxed mb-3 font-body">
             {post.caption}
           </p>
-        )}
-
-        {/* Stitch Innovation: Source Citation / Forensic Card for Research Posts */}
-        {isResearchPost && (
-          <div className="mb-3 rounded-xl border border-border bg-surface-container-low p-3 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-8 h-8 rounded-lg bg-surface-container-high flex items-center justify-center text-accent shrink-0">
-                <SparklesIcon className="w-4 h-4 text-accent" />
-              </div>
-              <div className="flex flex-col min-w-0">
-                <span className="text-xs font-semibold text-text truncate font-heading">
-                  Nature Biotechnology · DOI: 10.1038/s41586-024-07111-w
-                </span>
-                <span className="text-[11px] text-text-muted truncate">
-                  Peer-reviewed dataset · 99% Domain Trust Index
-                </span>
-              </div>
-            </div>
-            <span className="px-2 py-0.5 rounded-full bg-verified/15 text-verified text-[11px] font-semibold shrink-0">
-              DOI Authenticated
-            </span>
-          </div>
         )}
 
         {/* Hashtags */}

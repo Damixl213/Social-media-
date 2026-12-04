@@ -11,8 +11,9 @@ from PIL import Image
 from rest_framework.test import APIClient
 
 from .media_previews import create_restricted_preview
-from .models import Post
+from .models import Hashtag, Post
 from .serializers import PostSerializer
+from users.models import Interest
 
 
 class CreatePostModerationTests(TestCase):
@@ -257,3 +258,104 @@ class RestrictedMediaPreviewTests(SimpleTestCase):
             self.assertEqual(preview_image.format, "JPEG")
         self.assertEqual(uploaded.tell(), 0)
         capture.release.assert_called_once()
+
+
+class PersonalizedFeedTests(TestCase):
+    def setUp(self):
+        self.viewer = User.objects.create_user(username="feed-viewer")
+        self.client = APIClient()
+        self.client.force_authenticate(self.viewer)
+
+    def get_feed_ids(self, page=1):
+        response = self.client.get(f"/api/posts/for-you/?page={page}")
+        self.assertEqual(response.status_code, 200)
+        return [post["id"] for post in response.data["results"]]
+
+    def test_interests_change_the_order_of_personalized_posts(self):
+        climate = Interest.objects.create(name="Climate")
+        astronomy = Interest.objects.create(name="Astronomy")
+        climate_reader = self.viewer
+        astronomy_reader = User.objects.create_user(username="astronomy-reader")
+        climate_reader.profile.interests.add(climate)
+        astronomy_reader.profile.interests.add(astronomy)
+
+        climate_post = Post.objects.create(user=User.objects.create_user(username="climate-author"))
+        climate_post.interests.add(climate)
+        astronomy_post = Post.objects.create(user=User.objects.create_user(username="astronomy-author"))
+        astronomy_post.interests.add(astronomy)
+
+        climate_ids = self.get_feed_ids()
+        self.client.force_authenticate(astronomy_reader)
+        astronomy_response = self.client.get("/api/posts/for-you/")
+        astronomy_ids = [post["id"] for post in astronomy_response.data["results"]]
+
+        self.assertEqual(climate_ids[0], climate_post.id)
+        self.assertEqual(astronomy_ids[0], astronomy_post.id)
+        self.assertNotEqual(climate_ids[0], astronomy_ids[0])
+
+    def test_followed_author_ranks_above_comparable_stranger(self):
+        followed_author = User.objects.create_user(username="followed-author")
+        stranger = User.objects.create_user(username="feed-stranger")
+        followed_author.profile.followers.add(self.viewer)
+        followed_post = Post.objects.create(user=followed_author, caption="Followed post")
+        stranger_post = Post.objects.create(user=stranger, caption="Stranger post")
+
+        ids = self.get_feed_ids()
+
+        self.assertLess(ids.index(followed_post.id), ids.index(stranger_post.id))
+
+    def test_private_posts_are_excluded_from_recent_backfill(self):
+        private_author = User.objects.create_user(username="private-author")
+        private_author.profile.is_private = True
+        private_author.profile.save()
+        private_post = Post.objects.create(user=private_author, caption="Private post")
+        public_author = User.objects.create_user(username="public-author")
+        public_posts = [
+            Post.objects.create(user=public_author, caption=f"Public post {index}")
+            for index in range(12)
+        ]
+
+        feed_ids = self.get_feed_ids()
+
+        self.assertNotIn(private_post.id, feed_ids)
+        self.assertTrue(set(post.id for post in public_posts).intersection(feed_ids))
+
+    def test_new_user_without_interests_or_follows_sees_recent_public_posts(self):
+        public_author = User.objects.create_user(username="recent-public-author")
+        recent_posts = [
+            Post.objects.create(user=public_author, caption=f"Recent {index}")
+            for index in range(3)
+        ]
+
+        feed_ids = self.get_feed_ids()
+
+        self.assertEqual(set(feed_ids), {post.id for post in recent_posts})
+
+    def test_pages_after_ranking_have_no_duplicate_posts(self):
+        author = User.objects.create_user(username="many-posts-author")
+        posts = [
+            Post.objects.create(user=author, caption=f"Page post {index}")
+            for index in range(25)
+        ]
+
+        first_page = self.get_feed_ids(1)
+        second_page = self.get_feed_ids(2)
+
+        self.assertEqual(len(first_page), 20)
+        self.assertEqual(len(second_page), 5)
+        self.assertFalse(set(first_page).intersection(second_page))
+        self.assertEqual(set(first_page + second_page), {post.id for post in posts})
+
+    def test_matching_hashtag_assigns_existing_interest_on_post_creation(self):
+        interest = Interest.objects.create(name="MarineScience")
+
+        response = self.client.post(
+            "/api/posts/create/",
+            {"caption": "New finding #marinescience"},
+            format="multipart",
+        )
+
+        self.assertEqual(response.status_code, 201)
+        created_post = Post.objects.get(id=response.data["id"])
+        self.assertTrue(created_post.interests.filter(id=interest.id).exists())
+        self.assertTrue(Hashtag.objects.filter(name="marinescience").exists())

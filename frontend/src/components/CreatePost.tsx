@@ -122,6 +122,9 @@ export default function CreatePost({ onCreated }: CreatePostProps) {
               rows={isFocused || caption || imagePreview || videoPreview ? 3 : 2}
               className="w-full bg-transparent text-text placeholder:text-text-muted resize-none outline-none text-[16px] transition-colors"
             />
+            <p className="text-[11px] text-text-muted">
+              Hashtags matching an existing interest name help interested readers find your post.
+            </p>
 
             {/* Media Preview */}
             {imagePreview && (

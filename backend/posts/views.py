@@ -15,8 +15,10 @@ from ai_moderation.media_moderation import (
 )
 from .models import Post, Hashtag
 from .serializers import PostSerializer, HashtagSerializer
+from .utils import calculate_feed_score, get_personalized_feed
 from .media_previews import create_restricted_preview
 from users.serializers import UserSearchSerializer
+from users.models import Interest
 
 
 # =========================
@@ -134,6 +136,11 @@ def create_post(request):
                 name=tag_name.lower()
             )
             post.hashtags.add(hashtag)
+            # A hashtag matching an existing Interest name assigns that
+            # interest to the post (for example, #climate matches "Climate").
+            interest = Interest.objects.filter(name__iexact=tag_name).first()
+            if interest:
+                post.interests.add(interest)
 
         return Response(
             PostSerializer(post, context={'request': request}).data,
@@ -163,6 +170,30 @@ def feed_posts(request):
     paginator = PageNumberPagination()
     paginator.page_size = 20
     result_page = paginator.paginate_queryset(posts, request)
+    serializer = PostSerializer(result_page, many=True, context={'request': request})
+    return paginator.get_paginated_response(serializer.data)
+
+
+# =========================
+# PERSONALIZED FOR-YOU FEED
+# =========================
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def for_you_feed(request):
+    candidates = get_personalized_feed(request.user)
+    ranked_posts = sorted(
+        candidates,
+        key=lambda post: (
+            calculate_feed_score(post, request.user),
+            post.created_at,
+            post.id,
+        ),
+        reverse=True,
+    )
+
+    paginator = PageNumberPagination()
+    paginator.page_size = 20
+    result_page = paginator.paginate_queryset(ranked_posts, request)
     serializer = PostSerializer(result_page, many=True, context={'request': request})
     return paginator.get_paginated_response(serializer.data)
 
